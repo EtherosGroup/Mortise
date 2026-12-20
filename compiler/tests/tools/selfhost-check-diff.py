@@ -24,7 +24,7 @@
   --warnings-as-errors oracle 与 impl 都使用 --warnings-as-errors（oracle 加 --check；隐含 --warnings）
   --refs-json          oracle 与 impl 都使用 --refs-json（不跑 --check；允许带错误输出已解析部分）
   --refs-doc-only      --refs-json 只导出第一个输入文件的引用（隐含 --refs-json）
-  --only GROUPS        逗号分隔的组名 sema / codegen / multi / lib / stdlib
+  --only GROUPS        逗号分隔的组名 sema / codegen / multi / lib / stdlib / static
   --limit N            每组最多 N 个文件
   --list-skip          列出子集外文件与原因
   --verbose            逐文件打印结果
@@ -43,6 +43,8 @@
              其中 10 个库单元与 31 个消费侧用例带 --lib）
     multi    tests/multi/*.files（多输入单元）
     stdlib   tests/stdlib/*.files（标准库多输入单元）
+    static   tests/static 静态方法（43 个：sema 31、codegen 4、windows 1、gc 2、names 1、lib 4；
+             lib 子树用 --lib 构建 tests/static/lib/lib_static.mortise 的库对象）
   覆盖子集：
     sema     SEMA_COVERED 列出的 373 个夹具（全部 sema 语料：四类诊断 30、无诊断 17、
              阶段 A 解析/词法错误 21、注解声明与泛型要求 5、成员解析 15、注解使用点 18、
@@ -54,15 +56,17 @@
              export/extern 9、global/readonly/volatile 4、编译器属性与 asm 构造 10、
              字段初始化式前插后的构造器体 1）
     codegen  全部 473 个正例
+    static   全部 43 个静态方法夹具
   SKIP：显式清单（当前为空）与自动归类（当前无子集外夹具）
   --refs-json / --refs-doc-only：无显式跳过，泛型单态化实例体、继承成员位置与外部库类实例均在覆盖子集内
   其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
   覆盖子集内 100% 一致才算通过；子集外不运行 impl，只计入跳过数
-  lib 组的库对象由本脚本用 oracle 编译器构建到 build/selfhost-libobjs，
+  lib / static 组的库对象由本脚本用 oracle 编译器构建到 build/selfhost-libobjs，
   文件名取 .mortise 的 path 行（依赖查找按规范路径命中同目录文件）
   录制模式对每个输入跑两遍 oracle，两遍不一致按环境错误处理
   sema 组在 --record 与实时 oracle 的 --check 模式下校验 .sema 期望与 oracle 输出一致
   首个差异按行号、行内列与字节偏移报告，附差异两侧的字节窗口
+  覆盖数字（当前）：六模式各 1,241 / 1,241（旧语料 1,198 + static 43），跳过 0
 
 验收:
   cd compiler && ../compiler/build/mortisec --elf --stdlib ../stdlib/mortise selfhost/sema.mortise -o build/selfhost-sema
@@ -91,6 +95,7 @@ GROUPS = [
     ("multi", "tests/multi"),
     ("lib", "tests/lib"),
     ("stdlib", "tests/stdlib"),
+    ("static", "tests/static"),
 ]
 
 # 库对象构建：每个库源码 -> 它构建时直接给的库（依赖闭包按顺序构建）
@@ -135,6 +140,12 @@ LIB_DEPS = {
     "lib_ovl_base": [],
     "lib_ovl_iface": [],
     "lib_ovl_meth": [],
+    "lib_static": [],
+}
+
+# 非 tests/lib 目录下的库夹具源码（smth 静态方法覆盖库）
+EXTRA_LIB_SOURCES = {
+    "lib_static": "tests/static/lib/lib_static.mortise",
 }
 
 # 用例 -> 命令行直接给的库（其余由 .mortise 的 dep 行传递加载）
@@ -728,6 +739,35 @@ def init_lib_skips():
     return
 
 
+def static_cases():
+    # 静态方法对拍：sema 正负 / codegen 正例 / windows / gc / 多文件命名空间 / 跨库
+    cases = []
+    sd = COMPILER / "tests" / "static"
+    for p in sorted((sd / "sema").glob("*.mortise")):
+        rel = p.relative_to(COMPILER).as_posix()
+        exp = p.with_suffix(".sema").relative_to(COMPILER).as_posix()
+        cases.append(make_case("static", rel, [rel], exp))
+    for p in sorted((sd / "codegen").glob("*.mortise")):
+        rel = p.relative_to(COMPILER).as_posix()
+        cases.append(make_case("static", rel, [rel]))
+    for p in sorted((sd / "windows").glob("*.mortise")):
+        rel = p.relative_to(COMPILER).as_posix()
+        cases.append(make_case("static", rel, [rel]))
+    cases.append(make_case("static", "tests/static/gc_prune.mortise",
+                            ["tests/static/gc_prune.mortise"]))
+    cases.append(make_case("static", "tests/static/names/main.mortise",
+                            ["tests/static/names/main.mortise", "tests/static/names/lib.mortise"]))
+    cases.append(make_case("static", "tests/static/gc_keep/main.mortise",
+                            ["tests/static/gc_keep/main.mortise", "tests/static/gc_keep/lib.mortise"]))
+    libs = [str(_LIB_OBJS["lib_static"])] if "lib_static" in _LIB_OBJS else []
+    for p in sorted((sd / "lib").glob("*.mortise")):
+        rel = p.relative_to(COMPILER).as_posix()
+        if p.stem == "lib_static":
+            cases.append(make_case("static", rel, [rel]))
+        else:
+            cases.append(make_case("static", rel, [rel], None, libs))
+    return cases
+
 def collect_cases(only, limit, apply_skip=True, mode=None):
     names = set(only) if only else {g for g, _ in GROUPS}
     unknown = names - {g for g, _ in GROUPS}
@@ -777,6 +817,8 @@ def collect_cases(only, limit, apply_skip=True, mode=None):
                 cases.append(make_case(group, "tests/stdlib/" + base, inputs))
         elif group == "lib":
             cases.extend(lib_cases())
+        elif group == "static":
+            cases.extend(static_cases())
     if apply_skip:
         cases = [c for c in cases if skip_reason(c["group"], c["rel"], mode) is None]
     if limit and limit > 0:
@@ -878,7 +920,7 @@ def ensure_lib_objects(exe):
     built = {}
     changed = False
     for name in lib_build_order():
-        src = COMPILER / "tests/lib" / (name + ".mortise")
+        src = COMPILER / EXTRA_LIB_SOURCES.get(name, "tests/lib/" + name + ".mortise")
         if not src.is_file():
             continue
         depobjs = [built[x] for x in LIB_DEPS.get(name, []) if x in built]
@@ -916,7 +958,7 @@ def selected_groups(only):
 
 
 def maybe_build_libs(only, compiler):
-    if "lib" not in selected_groups(only):
+    if "lib" not in selected_groups(only) and "static" not in selected_groups(only):
         return
     exe = resolve_exe(compiler, "build/mortisec")
     if exe is None:

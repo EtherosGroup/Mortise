@@ -3,7 +3,7 @@
  *
  * 输入 .o/.so：按 ELF64 little-endian 节头定位 `.mortise` 节，取出 NUL 分隔文本行
  * 读取与行解析口径对齐 compiler/src/lib.c 的 read_mortise_section / parse_metadata（ABI 5）
- * 覆盖 MORTISE 头 / path / unit / dep / fn / asmfn / param / cls / fld / mth /
+ * 覆盖 MORTISE 头 / path / unit / dep / fn / asmfn / param / cls / fld / mth / smth /
  * vtb / impl / enumc / var / ext / exp / calign / fsec / gparams / ann /
  * aparam / aext / eninit / cgopt；未知行按向后兼容规则忽略
  * 范围止于读节、行记录解析与本地布局/槽位自洽校验（check_ext_types 的去类型部分）
@@ -618,6 +618,17 @@ class MthRec {
     public s32 nparams;
 }
 
+class SmthRec {
+    public s32 clsIdx;
+    public char[] name;
+    public char[] sym;
+    public char[] ret;
+    public char[] nparTok;
+    public char[] vis;
+    public char[] sig;
+    public s32 nparams;
+}
+
 class VtbRec {
     public s32 clsIdx;
     public char[] vsym;
@@ -710,6 +721,7 @@ class Meta {
     public s32 ncls;
     public s32 nfld;
     public s32 nmth;
+    public s32 nsmth;
     public s32 nparam;
     public s32 nvtb;
     public s32 nimpl;
@@ -739,6 +751,7 @@ class Meta {
     public ClsRec[] clss;
     public FldRec[] flds;
     public MthRec[] mths;
+    public SmthRec[] smths;
     public VtbRec[] vtbs;
     public ImplRec[] impls;
     public EnumcRec[] enumcs;
@@ -778,6 +791,7 @@ class Meta {
         this.ncls = 0;
         this.nfld = 0;
         this.nmth = 0;
+        this.nsmth = 0;
         this.nparam = 0;
         this.nvtb = 0;
         this.nimpl = 0;
@@ -805,6 +819,7 @@ class Meta {
         this.clss = new ClsRec[cap];
         this.flds = new FldRec[cap];
         this.mths = new MthRec[cap];
+        this.smths = new SmthRec[cap];
         this.vtbs = new VtbRec[cap];
         this.impls = new ImplRec[cap];
         this.enumcs = new EnumcRec[cap];
@@ -1394,6 +1409,179 @@ class Meta {
             return 0;
         }
 
+        if (tokEq(cmd, "smth")) {
+            char[] csym = tk.next();
+            char[] mname = tk.next();
+            char[] msym = tk.next();
+            char[] mret = tk.next();
+            char[] npar = tk.next();
+            char[] mvis = tk.next();
+            char[] sig = tk.next();
+            s32 c = this.clsFor(csym);
+            if (c < 0 || mname == null) {
+                Out e = new Out(192);
+                e.putLit("orphan 'smth' line");
+                this.err = e;
+                return 1;
+            }
+            char[] cname = zcopy("?");
+            if (this.clss[c].name != null) { cname = copyStr(this.clss[c].name); }
+            Num np = parseNum(npar, 0, 64);
+            if (np.ok == 0) {
+                Out e = new Out(220);
+                e.putLit("implausible parameter count '");
+                putOptTok(e, npar);
+                e.putLit("' in 'smth' line: ");
+                if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                e.putLit("::");
+                e.putStr(mname);
+                this.err = e;
+                return 1;
+            }
+            if (sig == null || tokEq(sig, "-")) {
+                Out e = new Out(220);
+                e.putLit("library static method '");
+                if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                e.putLit("::");
+                e.putStr(mname);
+                e.putLit("' has no signature key (metadata ABI 2 requires it)");
+                this.err = e;
+                return 1;
+            }
+            s32 sc = extSigCheck(sig);
+            if (sc == 2) {
+                Out e = new Out(220);
+                e.putLit("signature key too long (");
+                e.num(slen(sig));
+                e.putLit(" > 512 bytes) in 'smth' line: ");
+                if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                e.putLit("::");
+                e.putStr(mname);
+                this.err = e;
+                return 1;
+            }
+            if (sc != 0) {
+                Out e = new Out(260);
+                e.putLit("malformed signature key '");
+                putTokMax(e, sig, 80);
+                e.putLit("' in 'smth' line: ");
+                if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                e.putLit("::");
+                e.putStr(mname);
+                e.putLit(" (expected '$' then symbol-safe type keys)");
+                this.err = e;
+                return 1;
+            }
+            if (msym == null || tokEq(msym, "-") || slen(msym) == 0) {
+                Out e = new Out(220);
+                e.putLit("malformed 'smth' line: static method '");
+                if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                e.putLit("::");
+                e.putStr(mname);
+                e.putLit("' has no symbol");
+                this.err = e;
+                return 1;
+            }
+            if (mret == null || tokEq(mret, "-")) {
+                Out e = new Out(220);
+                e.putLit("malformed 'smth' line type '");
+                putOptTok(e, mret);
+                e.putLit("': ");
+                if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                e.putLit("::");
+                e.putStr(mname);
+                this.err = e;
+                return 1;
+            }
+            s32 pi = 0;
+            while (pi < np.v) {
+                char[] smpt = tk.next();
+                if (smpt == null) {
+                    Out e = new Out(220);
+                    e.putLit("malformed 'smth' line: expected ");
+                    e.num(np.v);
+                    e.putLit(" parameter type(s) for ");
+                    if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                    e.putLit("::");
+                    e.putStr(mname);
+                    this.err = e;
+                    return 1;
+                }
+                s32 smptlen = slen(smpt);
+                bool smptok = smptlen > 0;
+                if (smptlen >= 3 && smpt[0] == 46 && smpt[1] == 46 && smpt[2] == 46) {
+                    smptok = smptlen > 3;
+                }
+                if (!smptok) {
+                    Out e = new Out(220);
+                    e.putLit("malformed parameter type in 'smth' line: ");
+                    if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                    e.putLit("::");
+                    e.putStr(mname);
+                    this.err = e;
+                    return 1;
+                }
+                pi = pi + 1;
+            }
+            if (tk.next() != null) {
+                Out e = new Out(220);
+                e.putLit("malformed 'smth' line (too many parameter types): ");
+                if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                e.putLit("::");
+                e.putStr(mname);
+                this.err = e;
+                return 1;
+            }
+            s32 i = 0;
+            while (i < this.nsmth) {
+                SmthRec& x = this.smths[i];
+                i = i + 1;
+                if (x.clsIdx != c) { continue; }
+                if (x.name == null || !strEq(x.name, mname)) { continue; }
+                if (x.sig != null && strEq(x.sig, sig)) {
+                    Out e = new Out(220);
+                    e.putLit("duplicate static method signature '");
+                    e.putStr(mname);
+                    e.putStr(sig);
+                    e.putLit("' in library class '");
+                    if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                    e.putLit("'");
+                    this.err = e;
+                    return 1;
+                }
+            }
+            s32 mi = 0;
+            while (mi < this.nmth) {
+                MthRec& mr = this.mths[mi];
+                mi = mi + 1;
+                if (mr.clsIdx != c || mr.category != 1) { continue; }
+                if (mr.name != null && strEq(mr.name, mname)) {
+                    Out e = new Out(240);
+                    e.putLit("method '");
+                    if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                    e.putLit("::");
+                    e.putStr(mname);
+                    e.putLit("' is declared as both static and instance in library metadata");
+                    this.err = e;
+                    return 1;
+                }
+            }
+            SmthRec sm = new SmthRec();
+            sm.clsIdx = c;
+            sm.name = mname;
+            sm.sym = msym;
+            sm.ret = mret;
+            sm.nparTok = npar;
+            sm.vis = mvis;
+            sm.sig = sig;
+            sm.nparams = np.v;
+            this.smths[this.nsmth] = sm;
+            this.nsmth = this.nsmth + 1;
+            this.lastKind = 0;
+            this.lastIdx = -1;
+            return 0;
+        }
+
         if (tokEq(cmd, "mth")) {
             char[] csym = tk.next();
             char[] mkind = tk.next();
@@ -1508,6 +1696,24 @@ class Meta {
                     e.putLit("'");
                     this.err = e;
                     return 1;
+                }
+            }
+            if (cat == 1) {
+                s32 smi = 0;
+                while (smi < this.nsmth) {
+                    SmthRec& sr = this.smths[smi];
+                    smi = smi + 1;
+                    if (sr.clsIdx != c || sr.name == null || mname == null) { continue; }
+                    if (strEq(sr.name, mname)) {
+                        Out e = new Out(240);
+                        e.putLit("method '");
+                        if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                        e.putLit("::");
+                        e.putStr(mname);
+                        e.putLit("' is declared as both static and instance in library metadata");
+                        this.err = e;
+                        return 1;
+                    }
                 }
             }
             MthRec m = new MthRec();
@@ -1818,6 +2024,9 @@ class Meta {
         o.put('\n');
         o.putLit("kind mth ");
         o.num(this.nmth);
+        o.put('\n');
+        o.putLit("kind smth ");
+        o.num(this.nsmth);
         o.put('\n');
         o.putLit("kind param ");
         o.num(this.nparam);

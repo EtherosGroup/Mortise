@@ -25,6 +25,7 @@
   语料 = compiler/tests/lib/lib_*.mortise 中有 library namespace 的库单元
         + compiler/tests/libmeta/*.mortise（calign / fsec / var / exp / ext /
           eninit / ann / aparam / aext / cgopt 覆盖库）
+        + compiler/tests/static/lib/lib_*.mortise（smth 静态方法覆盖库）
         + stdlib/mortise/arch/x86_64.mortise（asmfn 覆盖库）
   构建按 import 直接依赖传 --lib，传递依赖经 --libdir 解析
 
@@ -47,6 +48,7 @@ COMPILER = Path(__file__).resolve().parents[2]
 REPO = Path(__file__).resolve().parents[3]
 LIB_DIR = COMPILER / "tests" / "lib"
 LM_DIR = COMPILER / "tests" / "libmeta"
+STATIC_LIB_DIR = COMPILER / "tests" / "static" / "lib"
 # 无对应源码夹具的 ABI 5 行覆盖：stdlib 的 asm/asmVoid 内建声明库（asmfn 行）
 EXTRA_UNITS = [REPO / "stdlib" / "mortise" / "arch" / "x86_64.mortise"]
 # 夹具 -> 额外构建选项（cgopt 行覆盖）
@@ -67,6 +69,7 @@ KIND_ORDER = [
     "cls",
     "fld",
     "mth",
+    "smth",
     "param",
     "vtb",
     "impl",
@@ -95,6 +98,7 @@ CMD_KIND = {
     b"cls": "cls",
     b"fld": "fld",
     b"mth": "mth",
+    b"smth": "smth",
     b"param": "param",
     b"vtb": "vtb",
     b"impl": "impl",
@@ -163,6 +167,9 @@ def discover():
     if LM_DIR.is_dir():
         for p in sorted(LM_DIR.glob("*.mortise")):
             add(p, True)
+    if STATIC_LIB_DIR.is_dir():
+        for p in sorted(STATIC_LIB_DIR.glob("lib_*.mortise")):
+            add(p, False)
     for p in EXTRA_UNITS:
         if p.is_file():
             add(p, False)

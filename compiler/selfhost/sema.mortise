@@ -224,6 +224,7 @@ s32 kFlExport() { return 256; }
 s32 kFlExtern() { return 512; }
 s32 kFlAsm() { return 1024; }
 s32 kFlBuiltinAsm() { return 2048; }
+s32 kFlStatic() { return 4096; }
 s32 kQReadonly() { return 1; }
 s32 kQVolatile() { return 2; }
 s32 kErrRaw() { return 34; }
@@ -353,6 +354,43 @@ bool strEq(char[] a, char[] b) {
         i = i + 1;
     }
     return true;
+}
+
+/* 签名键校验，口径同 C 版 ext_sig_check：0 合法，1 畸形，2 超长 */
+s32 extSigCheck(char[] sig) {
+    if (sig == null || sig[0] != 36) { return 1; }
+    s32 n = slen(sig);
+    if (n < 2) { return 1; }
+    if (n > 512) { return 2; }
+    s32 i = 1;
+    while (i < n) {
+        s32 c = (s32)sig[i] & 255;
+        bool safe = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) ||
+                    (c >= 48 && c <= 57) || c == 95 || c == 36;
+        if (!safe) { return 1; }
+        i = i + 1;
+    }
+    s32 p2 = 1;
+    s32 nseg = 0;
+    while (true) {
+        s32 q = -1;
+        s32 j = p2;
+        while (j < n) {
+            if (((s32)sig[j] & 255) == 36) { q = j; break; }
+            j = j + 1;
+        }
+        s32 sl = 0;
+        if (q >= 0) { sl = q - p2; } else { sl = n - p2; }
+        if (sl == 0) { return 1; }
+        if (sl == 1 && ((s32)sig[p2] & 255) == 48) {
+            if (nseg != 0 || q >= 0) { return 1; }
+            break;
+        }
+        nseg = nseg + 1;
+        if (q < 0) { break; }
+        p2 = q + 1;
+    }
+    return 0;
 }
 
 /* 保留字表按等长比较：字面量不带 NUL，长度用 litLen */
@@ -744,6 +782,10 @@ class Node {
 }
 
 /* ---------- 解析检查点 ---------- */
+
+/* 静态方法检查状态（单线程每进程一个 Sema） */
+global s32 gInStatic = 0;
+global Node* gStaticOwner = null;
 
 class Ckpt {
     public s32 idx;
@@ -2876,7 +2918,7 @@ class Parser {
                 } else {
                     this.idx = save;
                     s32 before = this.idx;
-                    Node m = this.parseMember();
+                    Node m = this.parseMember(c.s1);
                     if (m != null) { members.add(m); }
                     if (this.idx == before) {
                         this.setErr(kErrEnumMemberDidNotAdvance());
@@ -2892,7 +2934,7 @@ class Parser {
                     stop = true;
                     break;
                 }
-                Node m = this.parseMember();
+                Node m = this.parseMember(c.s1);
                 if (m != null) { members.add(m); }
             }
         }
@@ -2959,14 +3001,14 @@ class Parser {
         return m;
     }
 
-    public Node parseMember() {
+    public Node parseMember(char[] className) {
         Seq annots = null;
         while (this.kindIs(0, kTkAt())) {
             Node au = this.parseAnnotUse();
             if (annots == null) { annots = new Seq(2); }
             annots.add(au);
         }
-        Node mem = this.parseMemberBody();
+        Node mem = this.parseMemberBody(className);
         if (mem != null && annots != null && annots.n > 0) {
             mem.nann = annots.n;
             mem.annots = annots;
@@ -2974,7 +3016,8 @@ class Parser {
         return mem;
     }
 
-    public Node parseMemberBody() {
+    /* 成员前缀：注解 + 修饰符（`static` 试探失败时回滚为类型名 / 方法名） */
+    public Node parseMemberBody(char[] className) {
         while (this.kindIs(0, kTkAt())) { this.parseAnnotUse(); }
         this.attrAlign = 0;
         this.attrSection = 0;
@@ -2986,6 +3029,12 @@ class Parser {
         bool isFinal = false;
         bool isAbstract = false;
         bool sawSelf = false;
+        bool isStatic = false;
+        bool triedStatic = false;
+        Ckpt staticCk = this.ckptSave();
+        s32 saveAlign = 0;
+        s32 saveSection = 0;
+        s32 saveAsm = 0;
         bool stopMods = false;
         while (!stopMods) {
             if (this.kindIs(0, kTkHash())) {
@@ -3014,8 +3063,37 @@ class Parser {
                 this.adv();
                 continue;
             }
+            if (!isStatic && !triedStatic && this.tokIs(0, "static")) {
+                staticCk = this.ckptSave();
+                saveAlign = this.attrAlign;
+                saveSection = this.attrSection;
+                saveAsm = this.attrAsm;
+                this.adv();
+                isStatic = true;
+                triedStatic = true;
+                continue;
+            }
             stopMods = true;
         }
+        Node res = this.parseMemberDecl(access, hadAcc, isFinal, isAbstract, isStatic);
+        if (triedStatic && isStatic) {
+            bool rollback = res == null;
+            if (!rollback && res.kind == kNConstructor()) {
+                if (className == null || res.s1 == null || !strEq(res.s1, className)) { rollback = true; }
+            }
+            if (rollback) {
+                this.ckptRestore(staticCk);
+                this.attrAlign = saveAlign;
+                this.attrSection = saveSection;
+                this.attrAsm = saveAsm;
+                res = this.parseMemberDecl(access, hadAcc, isFinal, isAbstract, false);
+            }
+        }
+        return res;
+    }
+
+    /* 成员声明形态：override / 析构 / transform / from / iteration / 构造器 / 方法 / 字段 */
+    public Node parseMemberDecl(s32 access, bool hadAcc, bool isFinal, bool isAbstract, bool isStatic) {
         if (this.attrAsm != 0 && this.attrAlign != 0) {
             this.setErrArg(kErrRaw(), "compiler attributes '#asm' and '#align' cannot be combined (functions cannot use '#align')");
             return null;
@@ -3036,6 +3114,7 @@ class Parser {
                 Node m = this.mkLoc(kNIteration());
                 m.access = kAccPublic();
                 m.flags = m.flags | kFlIterOverride();
+                if (isStatic) { m.flags = m.flags | kFlStatic(); }
                 m.ty = this.parseType();
                 bool saved = this.inIteration;
                 this.inIteration = true;
@@ -3044,6 +3123,7 @@ class Parser {
                 return m;
             }
             Node o = this.mkLoc(kNOverride());
+            if (isStatic) { o.flags = o.flags | kFlStatic(); }
             s32 a = this.expectIdent();
             char[] ovq = null;
             if (a >= 0) { ovq = this.extendQual(this.tokenText(a)); }
@@ -3078,6 +3158,7 @@ class Parser {
             Node m = this.mkLoc(kNDestructor());
             if (dn >= 0) { m.s1 = this.tokenText(dn); }
             m.access = access;
+            if (isStatic) { m.flags = m.flags | kFlStatic(); }
             m.list = this.parseParams();
             m.a = this.parseBodyList();
             return m;
@@ -3089,6 +3170,7 @@ class Parser {
             if (!this.err && ty != null && this.punctIs(0, kOpLBrace())) {
                 Node m = this.mkLoc(kNTransform());
                 m.access = access;
+                if (isStatic) { m.flags = m.flags | kFlStatic(); }
                 m.ty = ty;
                 m.a = this.parseBodyList();
                 return m;
@@ -3104,6 +3186,7 @@ class Parser {
             if (!this.err && ty != null && vn >= 0 && this.punctIs(0, kOpLBrace())) {
                 Node m = this.mkLoc(kNFrom());
                 m.access = access;
+                if (isStatic) { m.flags = m.flags | kFlStatic(); }
                 m.ty = ty;
                 m.s1 = this.tokenText(vn);
                 m.a = this.parseBodyList();
@@ -3120,6 +3203,7 @@ class Parser {
             if (isBody || isDecl) {
                 Node out = this.mkLoc(kNIteration());
                 out.access = access;
+                if (isStatic) { out.flags = out.flags | kFlStatic(); }
                 if (isBody) {
                     bool saved = this.inIteration;
                     this.inIteration = true;
@@ -3138,6 +3222,7 @@ class Parser {
             Node m = this.mkLoc(kNConstructor());
             m.s1 = this.tokenText(c0);
             m.access = access;
+            if (isStatic) { m.flags = m.flags | kFlStatic(); }
             this.adv();
             m.list = this.parseParams();
             m.a = this.parseBodyList();
@@ -3148,6 +3233,7 @@ class Parser {
         if (nm < 0) { return null; }
         Node m = this.mkLoc(kNMethod());
         m.access = access;
+        if (isStatic) { m.flags = m.flags | kFlStatic(); }
         if (isFinal) { m.flags = m.flags | kFlFinal(); }
         if (isAbstract) { m.flags = m.flags | kFlAbstract() | kFlAbstractExplicit(); }
         m.ty = ty;
@@ -3159,13 +3245,16 @@ class Parser {
             }
         }
         if (this.punctIs(0, kOpLParen())) {
-            m.list = this.parseParams();
             if (this.attrAlign != 0 || this.attrSection != 0) {
+                if (this.idx > 0) {
+                    this.curLine = this.tl[this.idx - 1];
+                    this.curCol = this.tc[this.idx - 1];
+                }
                 this.setErrArg(kErrRaw(), this.attrAlign != 0
                     ? "compiler attribute '#align' cannot be applied to a class method"
-                    : "compiler attribute '#section' is only allowed on top-level functions and global data");
-                return null;
+                    : "compiler attribute '#section' cannot be applied to a class method");
             }
+            m.list = this.parseParams();
             bool asmBody = false;
             if (this.attrAsm != 0) {
                 if (m.gen != null && m.gen.n > 0) {
@@ -5284,6 +5373,19 @@ class LibTable {
         }
     }
 
+    public bool metaTypeEq(Type& a, Type& b) {
+        if (a == null || b == null) { return false; }
+        if (a.tkind != b.tkind) { return false; }
+        if (a.elem != null || b.elem != null) {
+            if (a.elem == null || b.elem == null) { return false; }
+            Type& ae = a.elem;
+            Type& be = b.elem;
+            if (!this.metaTypeEq(ae, be)) { return false; }
+        }
+        if (a.name == null || b.name == null) { return a.name == b.name; }
+        return strEq(a.name, b.name);
+    }
+
     public void parseLine(LibEnt& lib, char[] line, s32 len) {
         LibToks tk = new LibToks(line, len);
         char[] cmd = tk.next();
@@ -5510,6 +5612,217 @@ class LibTable {
             lib.lastMember = null;
             return;
         }
+        if (strEq(cmd, "smth")) {
+            char[] smcls = tk.next();
+            char[] smname = tk.next();
+            char[] smsym = tk.next();
+            char[] smret = tk.next();
+            char[] smnpar = tk.next();
+            char[] smvis = tk.next();
+            char[] smsig = tk.next();
+            Node* smc = this.classBySym(lib, smcls);
+            if (smc == null || smname == null) {
+                lib.bad = 1;
+                lib.err = copyLit("orphan 'smth' line");
+                return;
+            }
+            char[] smcn = copyLit("?");
+            if ((*smc).s1 != null) {
+                char[] smcns = (*smc).s1;
+                smcn = copyStr(smcns);
+            }
+            LibNum smnp = this.metaNum(smnpar, 64);
+            if (smnp.ok == 0) {
+                Out se = new Out(220);
+                se.putLit("implausible parameter count '");
+                if (smnpar != null) { se.putStr(smnpar); } else { se.putLit("-"); }
+                se.putLit("' in 'smth' line: ");
+                se.putStr(smcn);
+                se.putLit("::");
+                se.putStr(smname);
+                lib.bad = 1;
+                lib.err = se.toStr();
+                return;
+            }
+            if (smsig == null || strEq(smsig, "-")) {
+                Out se = new Out(220);
+                se.putLit("library static method '");
+                se.putStr(smcn);
+                se.putLit("::");
+                se.putStr(smname);
+                se.putLit("' has no signature key (metadata ABI 2 requires it)");
+                lib.bad = 1;
+                lib.err = se.toStr();
+                return;
+            }
+            s32 smsc = extSigCheck(smsig);
+            if (smsc == 2) {
+                Out se = new Out(220);
+                se.putLit("signature key too long (");
+                se.num(slen(smsig));
+                se.putLit(" > 512 bytes) in 'smth' line: ");
+                se.putStr(smcn);
+                se.putLit("::");
+                se.putStr(smname);
+                lib.bad = 1;
+                lib.err = se.toStr();
+                return;
+            }
+            if (smsc != 0) {
+                Out se = new Out(260);
+                se.putLit("malformed signature key '");
+                se.putStr(smsig);
+                se.putLit("' in 'smth' line: ");
+                se.putStr(smcn);
+                se.putLit("::");
+                se.putStr(smname);
+                se.putLit(" (expected '$' then symbol-safe type keys)");
+                lib.bad = 1;
+                lib.err = se.toStr();
+                return;
+            }
+            if (smsym == null || strEq(smsym, "-") || smsym[0] == 0) {
+                Out se = new Out(220);
+                se.putLit("malformed 'smth' line: static method '");
+                se.putStr(smcn);
+                se.putLit("::");
+                se.putStr(smname);
+                se.putLit("' has no symbol");
+                lib.bad = 1;
+                lib.err = se.toStr();
+                return;
+            }
+            Node sm = new Node();
+            sm.kind = kNMethod();
+            sm.flags = sm.flags | kFlStatic();
+            sm.s1 = copyStr(smname);
+            sm.xsym = copyStr(smsym);
+            sm.ty = this.metaType(smret);
+            if (sm.ty == null || sm.ty.name == null || sm.ty.name[0] == 0) {
+                Out se = new Out(220);
+                se.putLit("malformed 'smth' line type '");
+                if (smret != null) { se.putStr(smret); } else { se.putLit("-"); }
+                se.putLit("': ");
+                se.putStr(smcn);
+                se.putLit("::");
+                se.putStr(smname);
+                lib.bad = 1;
+                lib.err = se.toStr();
+                return;
+            }
+            sm.access = this.metaAccess(smvis);
+            sm.xext = 1;
+            sm.list = new Seq(2);
+            if ((*smc).list != null) {
+                s32 sx = 0;
+                while (sx < (*smc).list.n) {
+                    Node& exm = (*smc).list.items[sx];
+                    sx = sx + 1;
+                    if (exm == null || exm.kind != kNMethod() || (exm.flags & kFlStatic()) != 0) { continue; }
+                    if (exm.s1 != null && strEq(exm.s1, smname)) {
+                        Out se = new Out(240);
+                        se.putLit("method '");
+                        se.putStr(smcn);
+                        se.putLit("::");
+                        se.putStr(smname);
+                        se.putLit("' is declared as both static and instance in library metadata");
+                        lib.bad = 1;
+                        lib.err = se.toStr();
+                        return;
+                    }
+                }
+            }
+            (*smc).list.add(sm);
+            lib.lastMember = &(*smc).list.items[(*smc).list.n - 1];
+            s32 smi = 0;
+            while (smi < smnp.v) {
+                char[] spt = tk.next();
+                if (spt == null) {
+                    Out se = new Out(220);
+                    se.putLit("malformed 'smth' line: expected ");
+                    se.num(smnp.v);
+                    se.putLit(" parameter type(s) for ");
+                    se.putStr(smcn);
+                    se.putLit("::");
+                    se.putStr(smname);
+                    lib.bad = 1;
+                    lib.err = se.toStr();
+                    return;
+                }
+                s32 smva = 0;
+                s32 smptlen = slen(spt);
+                Node pa2 = new Node();
+                pa2.kind = kNParam();
+                if (smptlen >= 3 && spt[0] == 46 && spt[1] == 46 && spt[2] == 46) {
+                    smva = 1;
+                    char[] smstripped = copyRange(spt, 3, smptlen - 3);
+                    pa2.ty = this.metaType(smstripped);
+                } else {
+                    pa2.ty = this.metaType(spt);
+                }
+                if (pa2.ty == null || pa2.ty.name == null || pa2.ty.name[0] == 0) {
+                    Out se = new Out(220);
+                    se.putLit("malformed parameter type in 'smth' line: ");
+                    se.putStr(smcn);
+                    se.putLit("::");
+                    se.putStr(smname);
+                    lib.bad = 1;
+                    lib.err = se.toStr();
+                    return;
+                }
+                if (smva != 0) { pa2.flags = pa2.flags | kFlVarargs(); }
+                (*lib.lastMember).list.add(pa2);
+                smi = smi + 1;
+            }
+            if (tk.next() != null) {
+                Out se = new Out(220);
+                se.putLit("malformed 'smth' line (too many parameter types): ");
+                se.putStr(smcn);
+                se.putLit("::");
+                se.putStr(smname);
+                lib.bad = 1;
+                lib.err = se.toStr();
+                return;
+            }
+            if ((*smc).list != null) {
+                s32 sx = 0;
+                while (sx < (*smc).list.n - 1) {
+                    Node& exm = (*smc).list.items[sx];
+                    sx = sx + 1;
+                    if (exm == null || exm.kind != kNMethod() || (exm.flags & kFlStatic()) == 0) { continue; }
+                    if (exm.s1 == null || !strEq(exm.s1, smname)) { continue; }
+                    if (exm.list != null && (*lib.lastMember).list != null && exm.list.n == (*lib.lastMember).list.n) {
+                        bool smsame = true;
+                        s32 sq = 0;
+                        while (sq < (*lib.lastMember).list.n) {
+                            Node& ea2 = exm.list.items[sq];
+                            Node& eb2 = (*lib.lastMember).list.items[sq];
+                            sq = sq + 1;
+                            if (ea2 == null || eb2 == null || ea2.ty == null || eb2.ty == null) { smsame = false; break; }
+                            Type& ta2 = ea2.ty;
+                            Type& tb2 = eb2.ty;
+                            if (!this.metaTypeEq(ta2, tb2)) { smsame = false; break; }
+                            if (((ea2.flags & kFlVarargs()) != 0) != ((eb2.flags & kFlVarargs()) != 0)) { smsame = false; break; }
+                        }
+                        if (smsame) {
+                            Out se = new Out(240);
+                            se.putLit("duplicate static method signature '");
+                            se.putStr(smname);
+                            se.putStr(smsig);
+                            se.putLit("' in library class '");
+                            se.putStr(smcn);
+                            se.putLit("'");
+                            lib.bad = 1;
+                            lib.err = se.toStr();
+                            return;
+                        }
+                    }
+                }
+            }
+            lib.lastMember = null;
+            return;
+        }
+
         if (strEq(cmd, "mth")) {
             char[] csym2 = tk.next();
             char[] mkind = tk.next();
@@ -5556,6 +5869,25 @@ class LibTable {
                     lib.bad = 1;
                     lib.err = copyLit("library method has no signature key (metadata ABI 2 requires it)");
                     return;
+                }
+            }
+            if ((*c4).list != null) {
+                s32 mx = 0;
+                while (mx < (*c4).list.n) {
+                    Node& exm = (*c4).list.items[mx];
+                    mx = mx + 1;
+                    if (exm == null || exm.kind != kNMethod() || (exm.flags & kFlStatic()) == 0) { continue; }
+                    if (exm.s1 != null && strEq(exm.s1, m2.s1)) {
+                        Out se = new Out(240);
+                        se.putLit("method '");
+                        if ((*c4).s1 != null) { se.putStr((*c4).s1); } else { se.putLit("?"); }
+                        se.putLit("::");
+                        se.putStr(m2.s1);
+                        se.putLit("' is declared as both static and instance in library metadata");
+                        lib.bad = 1;
+                        lib.err = se.toStr();
+                        return;
+                    }
                 }
             }
             (*c4).list.add(m2);
@@ -6664,6 +6996,7 @@ class Sema {
         this.pkg = null;
         this.inCtor = 0;
         this.inFrom = 0;
+        this.lastOwner = null;
         this.tbSc = null;
         this.tbIx = null;
         this.tbP = null;
@@ -6676,11 +7009,11 @@ class Sema {
         this.refsOn = 0;
         this.quiet = 0;
         this.tpRefOff = 0;
-        this.refCap = 32;
+        this.refCap = 256;
         this.refItems = new RefEnt[this.refCap];
         this.nrefs = 0;
         this.refKeys = new KeyTab();
-        this.callCap = 32;
+        this.callCap = 128;
         this.callItems = new CallEnt[this.callCap];
         this.ncalls = 0;
         this.callKeys = new KeyTab();
@@ -7264,6 +7597,7 @@ class Sema {
                     i = i + 1;
                     if (m == null) { continue; }
                     if (m.kind != kNMethod() && m.kind != kNOverride()) { continue; }
+                    if (m.kind == kNMethod() && (m.flags & kFlStatic()) != 0) { continue; }
                     char[] mn = this.memberName(m);
                     if (mn != null && strEq(mn, name)) { m.used = 1; }
                 }
@@ -9839,6 +10173,7 @@ class Sema {
                     Node& m = cn.list.items[i];
                     if (m != null) {
                         bool isM = (m.kind == kNMethod() || m.kind == kNOverride() || m.kind == kNIteration());
+                        if (isM && m.kind == kNMethod() && (m.flags & kFlStatic()) != 0) { isM = false; }
                         if (isM) {
                             char[] mn = this.memberName(m);
                             bool match = false;
@@ -9938,7 +10273,7 @@ class Sema {
                 s32 i = 0;
                 while (i < cn.list.n && !done) {
                     Node& m = cn.list.items[i];
-                    if (m != null) {
+                    if (m != null && !(m.kind == kNMethod() && (m.flags & kFlStatic()) != 0)) {
                         char[] mn = this.memberName(m);
                         bool ok = false;
                         if (mn != null && strEq(mn, name)) { ok = true; }
@@ -10111,6 +10446,125 @@ class Sema {
         this.report(ln, cl, o.toStr());
     }
 
+    /* 类自己声明的静态方法（按名，忽略可见性；诊断提示用） */
+    public Node* findStaticRaw(Node& cls, char[] name) {
+        gStaticOwner = &cls;
+        if (name == null || cls.list == null) { return null; }
+        s32 i = 0;
+        while (i < cls.list.n) {
+            Node& m = cls.list.items[i];
+            i = i + 1;
+            if (m == null || m.kind != kNMethod()) { continue; }
+            if ((m.flags & kFlStatic()) == 0) { continue; }
+            if (m.s1 != null && strEq(m.s1, name)) { return &m; }
+        }
+        return null;
+    }
+
+    /* 父类链上的静态方法（v1 不继承：只用于给出正确类名提示） */
+    public Node* findStaticAncestor(Node& cls, char[] name) {
+        if (name == null) { return null; }
+        s32 ci = this.declIndexOf(cls);
+        s32 pi = this.parentIndexOf(ci);
+        s32 guard = 0;
+        while (pi >= 0 && guard < 32) {
+            guard = guard + 1;
+            Decl& pd = this.decls.items[pi];
+            if (pd.node == null) { break; }
+            Node& pc = *pd.node;
+            if (pc.list != null) {
+                s32 i = 0;
+                while (i < pc.list.n) {
+                    Node& m = pc.list.items[i];
+                    i = i + 1;
+                    if (m != null && m.kind == kNMethod() && (m.flags & kFlStatic()) != 0 &&
+                        m.s1 != null && strEq(m.s1, name)) {
+                        gStaticOwner = &pc;
+                        return &m;
+                    }
+                }
+            }
+            pi = this.parentIndexOf(pi);
+        }
+        return null;
+    }
+
+    /* 类及继承链里是否有该名的实例成员（字段/方法/override/iteration） */
+    public bool classHasInstanceMember(Node& cls, char[] name) {
+        if (name == null) { return false; }
+        s32 ci = this.declIndexOf(cls);
+        s32 guard = 0;
+        while (ci >= 0 && guard < 32) {
+            guard = guard + 1;
+            Decl& cd = this.decls.items[ci];
+            if (cd.node == null) { break; }
+            Node& cn = *cd.node;
+            if (cn.list != null) {
+                s32 i = 0;
+                while (i < cn.list.n) {
+                    Node& m = cn.list.items[i];
+                    i = i + 1;
+                    if (m == null) { continue; }
+                    if (m.kind == kNMethod()) {
+                        if ((m.flags & kFlStatic()) == 0 && m.s1 != null && strEq(m.s1, name)) { return true; }
+                    } else if (m.kind == kNField()) {
+                        if (m.s1 != null && strEq(m.s1, name)) { return true; }
+                    } else if (m.kind == kNOverride()) {
+                        if ((m.s3 != null && strEq(m.s3, name)) || (m.s2 != null && strEq(m.s2, name))) { return true; }
+                    } else if (m.kind == kNIteration()) {
+                        if (litEq(name, "__iteration")) { return true; }
+                    }
+                }
+            }
+            ci = this.parentIndexOf(ci);
+        }
+        return false;
+    }
+
+    /* 类名引用表达式：C / ns::C / ns.C；局部值或全局非类符号优先遮蔽 */
+    public Node* classRefOfExpr(Node& e, s32 qualScope) {
+        if (e == null) { return null; }
+        if (e.kind == kNIdent()) {
+            if (e.s1 == null) { return null; }
+            if (qualScope == 0 && this.localHas(e.s1)) { return null; }
+            s32 di = this.findTop(e.s1);
+            if (di >= 0 && this.decls.items[di].kind == kDkClass() && this.decls.items[di].node != null) {
+                return this.decls.items[di].node;
+            }
+            return null;
+        }
+        if (e.kind == kNNsMember()) {
+            if (e.a == null || e.s1 == null) { return null; }
+            Node& ea0 = e.a;
+            char[] qns = this.nsQualOf(ea0);
+            if (qns == null) { return null; }
+            s32 di2 = this.findTopQual(qns, e.s1);
+            if (di2 >= 0 && this.decls.items[di2].kind == kDkClass() && this.decls.items[di2].node != null) {
+                return this.decls.items[di2].node;
+            }
+            return null;
+        }
+        if (e.kind == kNMember()) {
+            Node* root = &e;
+            while (root != null && (*root).kind == kNMember()) {
+                if ((*root).a == null) { root = null; break; }
+                root = &(*root).a;
+            }
+            if (root == null || (*root).kind != kNIdent() || (*root).s1 == null) { return null; }
+            if (qualScope == 0 && (this.localHas((*root).s1) || this.findTop((*root).s1) >= 0)) { return null; }
+            if (e.a == null || e.s1 == null) { return null; }
+            Node& ea1 = e.a;
+            char[] qns2 = this.nsQualOf(ea1);
+            if (qns2 == null) { return null; }
+            s32 di3 = this.findTopQual(qns2, e.s1);
+            if (di3 >= 0 && this.decls.items[di3].kind == kDkClass() && this.decls.items[di3].node != null) {
+                return this.decls.items[di3].node;
+            }
+            return null;
+        }
+        return null;
+    }
+
     /* 成员访问的类型判定与诊断；callee 非 0 表示调用位置 */
     /* 临时对象的拥有类字段：读/写完临时量即销毁，字段随子对象释放 → 悬空 */
     public bool tempOwnFieldDangles(Type& recv, Node& m, Type& ft) {
@@ -10146,21 +10600,54 @@ class Sema {
         }
         if (callee != 0 && hit.found && hit.isMethod && hit.multi) { return null; }
         char[] hint = this.memberTypoHint(cls, name);
-        if (!hit.found && hit.hidden && hit.hoi >= 0 && hit.hmi >= 0) {
-            Decl& hd = this.decls.items[hit.hoi];
-            Node& hc = *hd.node;
-            Node& hm = hc.list.items[hit.hmi];
-            Out ho = new Out(384);
-            if (callee != 0) { ho.putLit("method '"); } else { ho.putLit("member '"); }
-            ho.putStr(name);
-            ho.putLit("' of class '");
-            if (cname != null) { ho.putStr(cname); }
-            ho.putLit("' is not accessible from this file");
-            ho.putStr(this.memberVisHint(hd, hc, hm, name));
-            this.report(m.ln, m.cl, ho.toStr());
-            return null;
-        }
         if (!hit.found) {
+            if (callee != 0) {
+                Node* sm = this.findStaticRaw(cls, name);
+                if (sm == null) { sm = this.findStaticAncestor(cls, name); }
+                if (sm != null) {
+                    Node* so = gStaticOwner;
+                    char[] on = "?";
+                    if (so != null && (*so).s1 != null) { on = (*so).s1; }
+                    Out os = new Out(200);
+                    os.putLit("method '"); os.putStr(name);
+                    os.putLit("' of class '");
+                    if (cname != null) { os.putStr(cname); }
+                    os.putLit("' is static; call it on the class: '");
+                    os.putStr(on); os.putLit("."); os.putStr(name); os.putLit("(...)'");
+                    this.report(m.ln, m.cl, os.toStr());
+                    return null;
+                }
+            }
+            if (hit.hidden && hit.hoi >= 0 && hit.hmi >= 0) {
+                Decl& hd = this.decls.items[hit.hoi];
+                Node& hc = *hd.node;
+                Node& hm = hc.list.items[hit.hmi];
+                Out ho = new Out(384);
+                if (callee != 0) { ho.putLit("method '"); } else { ho.putLit("member '"); }
+                ho.putStr(name);
+                ho.putLit("' of class '");
+                if (cname != null) { ho.putStr(cname); }
+                ho.putLit("' is not accessible from this file");
+                ho.putStr(this.memberVisHint(hd, hc, hm, name));
+                this.report(m.ln, m.cl, ho.toStr());
+                return null;
+            }
+            if (callee == 0) {
+                Node* sm2 = this.findStaticRaw(cls, name);
+                if (sm2 == null) { sm2 = this.findStaticAncestor(cls, name); }
+                if (sm2 != null) {
+                    Node* so2 = gStaticOwner;
+                    char[] on2 = "?";
+                    if (so2 != null && (*so2).s1 != null) { on2 = (*so2).s1; }
+                    Out os2 = new Out(200);
+                    os2.putLit("static method '"); os2.putStr(name);
+                    os2.putLit("' of class '"); os2.putStr(on2);
+                    os2.putLit("' must be called on the class: '");
+                    os2.putStr(on2); os2.putLit("."); os2.putStr(name); os2.putLit("(...)'");
+                    this.report(m.ln, m.cl, os2.toStr());
+                    return null;
+                }
+            }
             Out o = new Out(160);
             o.putLit("class '");
             if (cname != null) { o.putStr(cname); }
@@ -10369,47 +10856,46 @@ class Sema {
         if (obj.kind == kNIdent() && obj.s1 != null && !this.localHas(obj.s1)) {
             this.markNsImportsUsed(obj.s1);
             if (this.ns != null && strEq(obj.s1, this.ns)) { return null; }
-            s32 di = this.findTop(obj.s1);
-            if (di >= 0 && this.decls.items[di].kind == kDkClass()) {
-                Decl& d = this.decls.items[di];
-                if (d.node != null) {
-                    Node& cn = *d.node;
-                    if (cn.ckind == kCkEnum()) {
-                        if (!this.enumHasConst(cn, name)) {
-                            Out o = new Out(160);
-                            o.putLit("enum '");
-                            if (cn.s1 != null) { o.putStr(cn.s1); }
-                            o.putLit("' has no constant '");
-                            o.putStr(name);
-                            o.put(39);
-                            char[] eh2 = this.enumConstTypoHint(cn, name);
-                            if (eh2 != null) { o.putStr(eh2); }
-                            this.report(m.ln, m.cl, o.toStr());
-                            return null;
-                        }
-                        Node* ekn2 = this.enumConstNode(cn, name);
-                        if (ekn2 != null) { (*ekn2).used = 1; }
-                        this.markClassNodeUsed(cn);
-                        if (ekn2 != null && this.refsOn != 0) {
-                            this.addRef(name, m.nln, m.ncl, this.classFile(cn), (*ekn2).ln, (*ekn2).cl, "enumConstant");
-                        }
-                        if (cn.s1 == null) { return null; }
-                        return this.mkPrimary(cn.s1);
-                    }
-                    MemberHit hv = this.findMember(cn, name, 0);
-                    if (hv.found) {
-                        Out ov = new Out(200);
-                        ov.putLit("'"); ov.putStr(obj.s1); ov.putLit("."); ov.putStr(name);
-                        ov.putLit("' — '"); ov.putStr(obj.s1);
-                        ov.putLit("' is a class, not a value; '"); ov.putStr(name);
-                        ov.putLit("' is an instance member of class '"); ov.putStr(obj.s1);
-                        ov.putLit("' — access it through an instance");
-                        this.report(m.ln, m.cl, ov.toStr());
-                        return null;
-                    }
-                    this.reportClassStatic(obj.s1, name, m.ln, m.cl);
+        }
+        if (callee == 0) {
+            Node* kref = this.classRefOfExpr(obj, 0);
+            if (kref != null) {
+                Node& kc = *kref;
+                char[] cnm = kc.s1;
+                if (cnm == null) { cnm = "?"; }
+                Node* sm = this.findStaticRaw(kc, name);
+                if (sm == null) { sm = this.findStaticAncestor(kc, name); }
+                if (sm != null) {
+                    Node* so = gStaticOwner;
+                    Out os = new Out(200);
+                    os.putLit("static method '"); os.putStr(name);
+                    os.putLit("' of class '");
+                    if (so != null && (*so).s1 != null) { os.putStr((*so).s1); } else { os.putStr(cnm); }
+                    os.putLit("' must be called on the class: '");
+                    if (so != null && (*so).s1 != null) { os.putStr((*so).s1); } else { os.putStr(cnm); }
+                    os.putLit("."); os.putStr(name); os.putLit("(...)'");
+                    this.report(m.ln, m.cl, os.toStr());
                     return null;
                 }
+                if (this.classHasInstanceMember(kc, name)) {
+                    Out oi = new Out(240);
+                    oi.putLit("'"); oi.putStr(cnm); oi.putLit("."); oi.putStr(name);
+                    oi.putLit("' — '"); oi.putStr(cnm);
+                    oi.putLit("' is a class, not a value; '"); oi.putStr(name);
+                    oi.putLit("' is an instance member of class '"); oi.putStr(cnm);
+                    oi.putLit("' — access it through an instance");
+                    this.report(m.ln, m.cl, oi.toStr());
+                    return null;
+                }
+                Out on = new Out(240);
+                on.putLit("'"); on.putStr(cnm); on.putLit("."); on.putStr(name);
+                on.putLit("' — '"); on.putStr(cnm);
+                on.putLit("' is a class, not a value; class '"); on.putStr(cnm);
+                on.putLit("' has no static method '"); on.putStr(name); on.putLit("'");
+                char[] hint = this.memberTypoHint(kc, name);
+                if (hint != null) { on.putStr(hint); }
+                this.report(m.ln, m.cl, on.toStr());
+                return null;
             }
         }
         Type ot = this.checkExpr(obj);
@@ -12516,6 +13002,20 @@ class Sema {
             this.report(fn.ln, fn.cl, ao.toStr());
             return;
         }
+        if (this.curClass != null) {
+            Node& scc = *this.curClass;
+            if (this.findStaticRaw(scc, name) != null) {
+            char[] scn = scc.s1;
+            if (scn == null) { scn = "?"; }
+            Out so = new Out(200);
+            so.putLit("static method '"); so.putStr(name);
+            so.putLit("' of class '"); so.putStr(scn);
+            so.putLit("' must be called on the class: '");
+            so.putStr(scn); so.putLit("."); so.putStr(name); so.putLit("(...)'");
+            this.report(fn.ln, fn.cl, so.toStr());
+            return;
+            }
+        }
         if (this.hiddenTop(name) >= 0) {
             Out ho = new Out(256);
             ho.putLit("function '"); ho.putStr(name);
@@ -12899,7 +13399,8 @@ class Sema {
                 s32 i = 0;
                 while (i < cn.list.n && n < max) {
                     Node& m = cn.list.items[i];
-                    if (m != null && (m.kind == kNMethod() || m.kind == kNOverride())) {
+                    if (m != null && (m.kind == kNMethod() || m.kind == kNOverride()) &&
+                        !(m.kind == kNMethod() && (m.flags & kFlStatic()) != 0)) {
                         char[] mn = this.memberName(m);
                         if (mn != null && strEq(mn, name)) {
                             if (!this.memberVisibleFrom(cd, cn, m)) { i = i + 1; continue; }
@@ -13258,7 +13759,8 @@ class Sema {
                 s32 i = 0;
                 while (i < cn.list.n) {
                     Node& mm = cn.list.items[i];
-                    if (mm != null && (mm.kind == kNMethod() || mm.kind == kNOverride())) {
+                    if (mm != null && (mm.kind == kNMethod() || mm.kind == kNOverride()) &&
+                        !(mm.kind == kNMethod() && (mm.flags & kFlStatic()) != 0)) {
                         char[] mn = this.memberName(mm);
                         if (mn != null && strEq(mn, name)) {
                             bool methGen = mm.kind == kNMethod() && mm.gen != null && mm.gen.n > 0;
@@ -14008,6 +14510,200 @@ class Sema {
         return null;
     }
 
+    /* 静态方法调用解析：ClassName.m() / ns::ClassName.m() / ClassName::m()
+     * 只匹配声明类自己的静态方法（v1 不继承）；参数与返回按重载规则检查 */
+    public Type checkStaticCall(Node* kref, Node& obj, char[] name, s32 nameLn, s32 nameCl,
+                                s32 objLn, s32 objCl, s32 callLn, s32 callCl,
+                                Seq& args, Seq& targs, s32 targBad) {
+        if (kref == null || name == null) { return null; }
+        Node& cls = *kref;
+        char[] cname = cls.s1;
+        if (cname == null) { cname = "?"; }
+        char[] cf = this.classFile(cls);
+        Cand[] cs = new Cand[32];
+        cs[0] = new Cand();
+        s32 n = 0;
+        s32 nhidden = 0;
+        Node* hiddenM = null;
+        s32 cdi = this.declIndexOf(cls);
+        Type recv0 = this.genericSelfType(cls);
+        if (cls.list != null) {
+            s32 i = 0;
+            while (i < cls.list.n) {
+                Node& mm = cls.list.items[i];
+                i = i + 1;
+                if (mm == null || mm.kind != kNMethod() || (mm.flags & kFlStatic()) == 0) { continue; }
+                if (mm.s1 == null || !strEq(mm.s1, name)) { continue; }
+                bool vis = true;
+                if (cdi >= 0) {
+                    Decl& cdv = this.decls.items[cdi];
+                    vis = this.memberVisibleFrom(cdv, cls, mm);
+                }
+                if (!vis) {
+                    nhidden = nhidden + 1;
+                    if (hiddenM == null) { hiddenM = &mm; }
+                    continue;
+                }
+                n = this.addCand(cs, n, mm, &cls, recv0, 32);
+            }
+        }
+        if (n == 0) {
+            Node* raw = this.findStaticRaw(cls, name);
+            if (raw != null || nhidden > 0) {
+                Node* vm = raw;
+                if (vm == null) { vm = hiddenM; }
+                Out o = new Out(320);
+                o.putLit("static method '");
+                o.putStr(name);
+                o.putLit("' of class '");
+                o.putStr(cname);
+                o.putLit("' is not accessible from this file");
+                if (vm != null && cdi >= 0) {
+                    Decl& wd = this.decls.items[cdi];
+                    Node& vmr = *vm;
+                    o.putStr(this.memberVisHint(wd, cls, vmr, name));
+                }
+                this.report(callLn, callCl, o.toStr());
+                this.checkExprList(args);
+                return null;
+            }
+            if (this.classHasInstanceMember(cls, name)) {
+                Out oi = new Out(280);
+                oi.putLit("class '");
+                oi.putStr(cname);
+                oi.putLit("' has no static method '");
+                oi.putStr(name);
+                oi.putLit("'; '");
+                oi.putStr(name);
+                oi.putLit("' is an instance method — call it on an instance (e.g. 'obj.");
+                oi.putStr(name);
+                oi.putLit("(...)')");
+                this.report(callLn, callCl, oi.toStr());
+                this.checkExprList(args);
+                return null;
+            }
+            Node* anc = this.findStaticAncestor(cls, name);
+            if (anc != null) {
+                Node* ao = gStaticOwner;
+                char[] anm = "?";
+                if (ao != null && (*ao).s1 != null) { anm = (*ao).s1; }
+                Out oa = new Out(320);
+                oa.putLit("class '");
+                oa.putStr(cname);
+                oa.putLit("' has no static method '");
+                oa.putStr(name);
+                oa.putLit("'; static method '");
+                oa.putStr(name);
+                oa.putLit("' is declared in base class '");
+                oa.putStr(anm);
+                oa.putLit("' and is not inherited — call '");
+                oa.putStr(anm);
+                oa.putLit(".");
+                oa.putStr(name);
+                oa.putLit("(...)'");
+                this.report(callLn, callCl, oa.toStr());
+                this.checkExprList(args);
+                return null;
+            }
+            Out on = new Out(240);
+            on.putLit("class '");
+            on.putStr(cname);
+            on.putLit("' has no static method '");
+            on.putStr(name);
+            on.putLit("'");
+            char[] hint = this.memberTypoHint(cls, name);
+            if (hint != null) { on.putStr(hint); }
+            this.report(callLn, callCl, on.toStr());
+            this.checkExprList(args);
+            return null;
+        }
+        if (targs != null && targs.n > 0) {
+            Out otg = new Out(240);
+            otg.putLit("static method '");
+            otg.putStr(name);
+            otg.putLit("' of class '");
+            otg.putStr(cname);
+            otg.putLit("' is not generic (remove the type arguments)");
+            this.report(callLn, callCl, otg.toStr());
+            this.checkExprList(args);
+            return null;
+        }
+        if (n == 1 && nhidden == 0) {
+            Cand& c0 = cs[0];
+            this.markClassNodeUsed(cls);
+            this.addRef(cname, objLn, objCl, cf, cls.ln, cls.cl, "class");
+            this.checkSingleCand(c0, args, callLn, callCl);
+            Node& mb = *c0.node;
+            mb.used = 1;
+            this.addRef(name, nameLn, nameCl, cf, mb.ln, mb.cl, "method");
+            this.addCall(name, mb.ln, mb.cl, cf, "method", nameLn, nameCl);
+            Type& rr = c0.ret;
+            return this.copyType(rr);
+        }
+        s32 na = this.paramCount(args);
+        if (na > 32) {
+            Out otm = new Out(64);
+            otm.putLit("too many arguments (");
+            otm.num(na);
+            otm.putLit(" > 32)");
+            this.report(callLn, callCl, otm.toStr());
+            this.checkExprList(args);
+            return null;
+        }
+        Type[] at = new Type[na];
+        if (na > 0) { at[0] = null; }
+        s32 ai = 0;
+        while (ai < na) {
+            Node& arg = args.items[ai];
+            at[ai] = this.checkExpr(arg);
+            ai = ai + 1;
+        }
+        SelRes res = new SelRes(32);
+        this.selectCands(cs, n, at, na, res, args);
+        char[] ad = this.argsDisplay(at, na);
+        if (res.r == 0) {
+            s32[] all = new s32[n];
+            s32 ak = 0;
+            while (ak < n) { all[ak] = ak; ak = ak + 1; }
+            char[] cd = this.candsDisplay(cs, all, n, name);
+            Out on2 = new Out(512);
+            on2.putLit("no overload of static method '");
+            on2.putStr(name);
+            on2.putLit("' matches arguments (");
+            on2.putStr(ad);
+            on2.putLit("); candidates: ");
+            on2.putStr(cd);
+            this.report(callLn, callCl, on2.toStr());
+            return null;
+        }
+        if (res.r == 2) {
+            char[] cd2 = this.candsDisplay(cs, res.sel, res.nsel, name);
+            Out oa2 = new Out(512);
+            oa2.putLit("ambiguous overload of static method '");
+            oa2.putStr(name);
+            oa2.putLit("' for arguments (");
+            oa2.putStr(ad);
+            oa2.putLit("); candidates: ");
+            oa2.putStr(cd2);
+            oa2.putLit("; add an explicit cast");
+            this.report(callLn, callCl, oa2.toStr());
+            return null;
+        }
+        Cand& picked = cs[res.pick];
+        this.markClassNodeUsed(cls);
+        this.addRef(cname, objLn, objCl, cf, cls.ln, cls.cl, "class");
+        this.markCandUsed(picked);
+        Node& mb2 = *picked.node;
+        mb2.used = 1;
+        s32 ob = this.tbN;
+        this.callOwnership(picked, args, at, na);
+        this.borrowTempRestore(ob);
+        this.addRef(name, nameLn, nameCl, cf, mb2.ln, mb2.cl, "method");
+        this.addCall(name, mb2.ln, mb2.cl, cf, "method", nameLn, nameCl);
+        Type& pr = picked.ret;
+        return this.copyType(pr);
+    }
+
     public Type checkMethodCall(Node& m, Seq& args, Seq& targs, s32 targBad) {
         if (m.a != null && m.a.kind == kNIdent() && m.a.s1 != null && m.s1 != null) {
             this.markNsImportsUsed(m.a.s1);
@@ -14113,6 +14809,14 @@ class Sema {
                         }
                     }
                 }
+            }
+        }
+        if (m.a != null && m.s1 != null) {
+            Node& ma = m.a;
+            Node* kref = this.classRefOfExpr(ma, 0);
+            if (kref != null && (*kref).ckind != kCkEnum()) {
+                return this.checkStaticCall(kref, ma, m.s1, m.nln, m.ncl, ma.ln, ma.cl,
+                                            m.ln, m.cl, args, targs, targBad);
             }
         }
         Type rt = this.checkMemberExpr(m, 1, 1);
@@ -14454,6 +15158,10 @@ class Sema {
             return;
         }
         Node& cc = *this.curClass;
+        if (gInStatic != 0) {
+            this.report(ln, cl, "'super(...)' is not available in a static method");
+            return;
+        }
         if (this.inCtor == 0) {
             this.report(ln, cl, "'super(...)' is only allowed in a constructor (规范 7.10)");
         }
@@ -15585,7 +16293,7 @@ class Sema {
             if (n.s1 == null) { return null; }
             Binding* lb = this.localBinding(n.s1);
             if (lb == null) {
-                if (this.curClass != null) {
+                if (this.curClass != null && gInStatic == 0) {
                     Node& cc0 = *this.curClass;
                     MemberHit fh0 = this.findMember(cc0, n.s1, 0);
                     if (fh0.found && !fh0.isMethod) {
@@ -15595,6 +16303,20 @@ class Sema {
                         ob.putStr(n.s1);
                         ob.putLit("' (规范 7.7 用 this 访问成员)");
                         this.report(n.ln, n.cl, ob.toStr());
+                        return null;
+                    }
+                }
+                if (gInStatic != 0 && this.curClass != null && this.findTop(n.s1) < 0) {
+                    Node& cc1 = *this.curClass;
+                    MemberHit fh1 = this.findMember(cc1, n.s1, 0);
+                    if (fh1.found && !fh1.isMethod) {
+                        Out ob1 = new Out(160);
+                        ob1.putLit("instance field '");
+                        ob1.putStr(n.s1);
+                        ob1.putLit("' of class '");
+                        if (cc1.s1 != null) { ob1.putStr(cc1.s1); } else { ob1.putLit("?"); }
+                        ob1.putLit("' is not available in a static method; access it through an object");
+                        this.report(n.ln, n.cl, ob1.toStr());
                         return null;
                     }
                 }
@@ -15766,6 +16488,10 @@ class Sema {
                 this.report(n.ln, n.cl, "'this' used outside a class");
                 return null;
             }
+            if (gInStatic != 0) {
+                this.report(n.ln, n.cl, "'this' is not available in a static method (access an instance through an object)");
+                return null;
+            }
             if (this.thisInstType != null) {
                 Type& tv = this.thisInstType;
                 Type v = this.copyType(tv);
@@ -15780,6 +16506,10 @@ class Sema {
         if (k == kNSuper()) {
             if (this.curClass == null) {
                 this.report(n.ln, n.cl, "'super' used outside a class");
+                return null;
+            }
+            if (gInStatic != 0) {
+                this.report(n.ln, n.cl, "'super' is not available in a static method");
                 return null;
             }
             Node& cc = *this.curClass;
@@ -15821,7 +16551,7 @@ class Sema {
                 Type& lb = *lp;
                 return this.typeReadValue(lb);
             }
-            if (this.curClass != null) {
+            if (this.curClass != null && gInStatic == 0) {
                 Node& cc = *this.curClass;
                 MemberHit hit = this.findMember(cc, nd.s1, 0);
                 if (hit.found && !hit.isMethod && hit.oi >= 0) {
@@ -15851,6 +16581,21 @@ class Sema {
                         }
                         return this.typeReadValue(gty);
                     }
+                    return null;
+                }
+                return null;
+            }
+            if (gInStatic != 0 && this.curClass != null) {
+                Node& cc1 = *this.curClass;
+                MemberHit hf1 = this.findMember(cc1, nd.s1, 0);
+                if (hf1.found && !hf1.isMethod) {
+                    Out of1 = new Out(160);
+                    of1.putLit("instance field '");
+                    of1.putStr(nd.s1);
+                    of1.putLit("' of class '");
+                    if (cc1.s1 != null) { of1.putStr(cc1.s1); } else { of1.putLit("?"); }
+                    of1.putLit("' is not available in a static method; access it through an object");
+                    this.report(nd.ln, nd.cl, of1.toStr());
                     return null;
                 }
             }
@@ -16187,6 +16932,15 @@ class Sema {
                             }
                         }
                     } else {
+                        if (fn.a != null && fn.s1 != null) {
+                            Node& fna = fn.a;
+                            Node* kref2 = this.classRefOfExpr(fna, 1);
+                            if (kref2 != null && (*kref2).ckind != kCkEnum()) {
+                                return this.checkStaticCall(kref2, fna, fn.s1, fn.nln, fn.ncl,
+                                                            fna.ln, fna.cl, fn.ln, fn.cl,
+                                                            bl, targSeq, targBad);
+                            }
+                        }
                         rt = this.checkExpr(fn);
                         if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
                     }
@@ -16210,41 +16964,45 @@ class Sema {
                 if (qns == null) {
                     this.checkExpr(obj);
                 } else if (!this.localHas(qns)) {
-                    s32 di = this.findTop(qns);
-                    if (di >= 0 && this.decls.items[di].kind == kDkClass()) {
-                        Decl& cds = this.decls.items[di];
-                        Node* cnp = cds.node;
-                        Out o = new Out(192);
-                        MemberHit chm = new MemberHit();
-                        bool chfound = false;
-                        bool chmeth = false;
-                        if (cnp != null) {
-                            Node& cns = *cnp;
-                            chm = this.findMember(cns, n.s1, 0);
-                            chfound = chm.found;
-                            chmeth = chm.isMethod;
+                    if (n.a != null) {
+                        Node& na = n.a;
+                        Node* kref = this.classRefOfExpr(na, 1);
+                        if (kref != null) {
+                            Node& kc = *kref;
+                            char[] cnm = kc.s1;
+                            if (cnm == null) { cnm = "?"; }
+                            Node* sm = this.findStaticRaw(kc, n.s1);
+                            if (sm == null) { sm = this.findStaticAncestor(kc, n.s1); }
+                            if (sm != null) {
+                                Node* so = gStaticOwner;
+                                Out os = new Out(200);
+                                os.putLit("static method '"); os.putStr(n.s1);
+                                os.putLit("' of class '");
+                                if (so != null && (*so).s1 != null) { os.putStr((*so).s1); } else { os.putStr(cnm); }
+                                os.putLit("' must be called on the class: '");
+                                if (so != null && (*so).s1 != null) { os.putStr((*so).s1); } else { os.putStr(cnm); }
+                                os.putLit("."); os.putStr(n.s1); os.putLit("(...)'");
+                                this.report(n.ln, n.cl, os.toStr());
+                            } else if (this.classHasInstanceMember(kc, n.s1)) {
+                                Out oi = new Out(240);
+                                oi.putLit("'"); oi.putStr(cnm); oi.putLit("::"); oi.putStr(n.s1);
+                                oi.putLit("' — '"); oi.putStr(cnm);
+                                oi.putLit("' is a class, not a namespace; '"); oi.putStr(n.s1);
+                                oi.putLit("' is an instance member of class '"); oi.putStr(cnm);
+                                oi.putLit("' — access it through an instance");
+                                this.report(n.ln, n.cl, oi.toStr());
+                            } else {
+                                Out on = new Out(240);
+                                on.putLit("'"); on.putStr(cnm); on.putLit("::"); on.putStr(n.s1);
+                                on.putLit("' — '"); on.putStr(cnm);
+                                on.putLit("' is a class, not a namespace; class '"); on.putStr(cnm);
+                                on.putLit("' has no static method '"); on.putStr(n.s1); on.putLit("'");
+                                char[] hint = this.memberTypoHint(kc, n.s1);
+                                if (hint != null) { on.putStr(hint); }
+                                this.report(n.ln, n.cl, on.toStr());
+                            }
+                            return null;
                         }
-                        if (chfound && chmeth) {
-                            o.putLit("class '"); o.putStr(qns);
-                            o.putLit("' has no static method '"); o.putStr(n.s1);
-                            o.putLit("'; '"); o.putStr(n.s1);
-                            o.putLit("' is an instance method — call it on an instance (e.g. 'obj.");
-                            o.putStr(n.s1);
-                            o.putLit("(...)')");
-                        } else if (chfound) {
-                            o.putLit("'"); o.putStr(qns); o.putLit("::"); o.putStr(n.s1);
-                            o.putLit("' — '"); o.putStr(qns);
-                            o.putLit("' is a class, not a namespace; '"); o.putStr(n.s1);
-                            o.putLit("' is an instance member of class '"); o.putStr(qns);
-                            o.putLit("' — access it through an instance");
-                        } else {
-                            o.putLit("'"); o.putStr(qns); o.putLit("::"); o.putStr(n.s1);
-                            o.putLit("' — '"); o.putStr(qns);
-                            o.putLit("' is a class, not a namespace; class '"); o.putStr(qns);
-                            o.putLit("' has no static method '"); o.putStr(n.s1); o.putLit("'");
-                        }
-                        this.report(n.ln, n.cl, o.toStr());
-                        return null;
                     }
                     s32 qany = this.findTopQualAny(qns, n.s1);
                     if (qany >= 0 && this.decls.items[qany].kind == kDkClass()) {
@@ -18072,6 +18830,8 @@ class Sema {
 
     public void checkCallable(Node& f) {
         s32 savedT = this.ntps;
+        s32 savedStatic = gInStatic;
+        gInStatic = (f.kind == kNMethod() && (f.flags & kFlStatic()) != 0) ? 1 : 0;
         Type savedRet = this.curRet;
         this.curRet = null;
         if (f.ty != null) {
@@ -18246,6 +19006,7 @@ class Sema {
         this.popScope();
         this.curRet = savedRet;
         this.ntps = savedT;
+        gInStatic = savedStatic;
     }
 
     public void checkFunction(Node& f) {
@@ -18702,7 +19463,8 @@ class Sema {
                     Node& m = cn.list.items[i];
                     if (m != null) {
                         if (m.kind == kNMethod()) {
-                            if ((m.flags & kFlAbstract()) == 0 && m.s1 != null && strEq(m.s1, name)) {
+                            if ((m.flags & kFlStatic()) == 0 && (m.flags & kFlAbstract()) == 0 &&
+                                m.s1 != null && strEq(m.s1, name)) {
                                 if (strEq(this.sigOfMember(m, null), sig)) { m.used = 1; return true; }
                             }
                         } else if (m.kind == kNOverride()) {
@@ -18997,7 +19759,8 @@ class Sema {
         s32 i = 0;
         while (i < c.list.n) {
             Node& m = c.list.items[i];
-            if (m != null && (m.kind == kNMethod() || m.kind == kNOverride())) {
+            if (m != null && (m.kind == kNMethod() || m.kind == kNOverride()) &&
+                !(m.kind == kNMethod() && (m.flags & kFlStatic()) != 0)) {
                 char[] mn = null;
                 if (m.kind == kNOverride()) { mn = m.s3; } else { mn = m.s1; }
                 if (mn != null) {
@@ -19043,7 +19806,8 @@ class Sema {
         s32 i = 0;
         while (i < c.list.n) {
             Node& m = c.list.items[i];
-            if (m != null && m.kind == kNMethod() && (m.flags & kFlAbstract()) == 0) {
+            if (m != null && m.kind == kNMethod() && (m.flags & kFlAbstract()) == 0 &&
+                (m.flags & kFlStatic()) == 0) {
                 if (m.s1 != null) {
                     char[] msig = this.sigOfMember(m, null);
                     s32 pi = this.parentIndexOf(this.declIndexOf(c));
@@ -19060,7 +19824,8 @@ class Sema {
                             s32 j = 0;
                             while (j < k.list.n && !reported) {
                                 Node& q = k.list.items[j];
-                                if (q != null && q.kind == kNMethod() && q.s1 != null && strEq(q.s1, m.s1) &&
+                                if (q != null && q.kind == kNMethod() && (q.flags & kFlStatic()) == 0 &&
+                                    q.s1 != null && strEq(q.s1, m.s1) &&
                                     strEq(this.sigOfMember(q, kenv), msig)) {
                                     if (m.ty != null && q.ty != null) {
                                         Type& mt0 = m.ty;
@@ -19205,8 +19970,8 @@ class Sema {
                                 s32 j = 0;
                                 while (j < k.list.n && anc == null) {
                                     Node& q = k.list.items[j];
-                                    if (q != null && q.kind == kNMethod() && q.s1 != null &&
-                                        ov.s3 != null && strEq(q.s1, ov.s3) &&
+                                    if (q != null && q.kind == kNMethod() && (q.flags & kFlStatic()) == 0 &&
+                                        q.s1 != null && ov.s3 != null && strEq(q.s1, ov.s3) &&
                                         strEq(this.sigOfMember(q, null), ovSig)) {
                                         anc = &q;
                                     }
@@ -19268,7 +20033,8 @@ class Sema {
                         s32 j = 0;
                         while (j < k.list.n && at == null) {
                             Node& q = k.list.items[j];
-                            if (q != null && q.kind == kNMethod() && q.s1 != null && strEq(q.s1, ov.s2)) {
+                            if (q != null && q.kind == kNMethod() && (q.flags & kFlStatic()) == 0 &&
+                                q.s1 != null && strEq(q.s1, ov.s2)) {
                                 at = &q;
                                 akIdx = ap;
                             }
@@ -19531,6 +20297,31 @@ class Sema {
                     o.putLit("' twice (at most one 'override' per interface method)");
                     this.report(b.ln, b.cl, o.toStr());
                     break;
+                }
+                {
+                    bool aSt = a.kind == kNMethod() && (a.flags & kFlStatic()) != 0;
+                    bool bSt = b.kind == kNMethod() && (b.flags & kFlStatic()) != 0;
+                    bool aInst = (a.kind == kNMethod() && !aSt) || a.kind == kNOverride();
+                    bool bInst = (b.kind == kNMethod() && !bSt) || b.kind == kNOverride();
+                    if ((aSt || bSt) && (aInst || bInst)) {
+                        char[] ai = (a.kind == kNOverride()) ? a.s2 : null;
+                        char[] bi = (b.kind == kNOverride()) ? b.s2 : null;
+                        bool clash = (an != null && bn != null && strEq(an, bn)) ||
+                                     (an != null && bi != null && strEq(an, bi)) ||
+                                     (ai != null && bn != null && strEq(ai, bn)) ||
+                                     (ai != null && bi != null && strEq(ai, bi));
+                        if (clash) {
+                            Out o = new Out(280);
+                            o.putLit("duplicate member name '");
+                            if (aSt) { if (an != null) { o.putStr(an); } else { o.putLit("?"); } }
+                            else { if (bn != null) { o.putStr(bn); } else { o.putLit("?"); } }
+                            o.putLit("' in class '");
+                            if (cn != null) { o.putStr(cn); }
+                            o.putLit("': a static method and an instance method cannot share a name (even with different parameter types)");
+                            this.report(b.ln, b.cl, o.toStr());
+                            break;
+                        }
+                    }
                 }
                 if (strEq(an, bn) && this.sameParams(a, b)) {
                     Out o = new Out(96);
@@ -20360,7 +21151,104 @@ class Sema {
         }
     }
 
+    /* 静态方法声明形态校验（规范 §7.14）：非法上下文报一条并清掉冲突标记 */
+    public void checkStaticMemberForms(Node& c) {
+        if (c == null || c.list == null) { return; }
+        char[] cn = c.s1;
+        s32 i = 0;
+        while (i < c.list.n) {
+            Node& m = c.list.items[i];
+            i = i + 1;
+            if (m == null) { continue; }
+            if (m.kind == kNOverride()) {
+                if ((m.flags & kFlStatic()) != 0) {
+                    this.report(m.ln, m.cl, "'override' cannot be 'static' (static methods do not override interface or base methods)");
+                    m.flags = m.flags - kFlStatic();
+                }
+                continue;
+            }
+            if (m.kind != kNField() && m.kind != kNMethod() && m.kind != kNConstructor() &&
+                m.kind != kNDestructor() && m.kind != kNTransform() && m.kind != kNFrom() &&
+                m.kind != kNIteration()) { continue; }
+            if ((m.flags & kFlStatic()) == 0) { continue; }
+            if (m.kind == kNField()) {
+                Out of = new Out(200);
+                of.putLit("static data fields are not supported yet: '");
+                if (cn != null) { of.putStr(cn); } else { of.putLit("?"); }
+                of.put('.');
+                if (m.s1 != null) { of.putStr(m.s1); } else { of.putLit("?"); }
+                of.putLit("' must be an instance field (only static methods are supported)");
+                this.report(m.ln, m.cl, of.toStr());
+                m.flags = m.flags - kFlStatic();
+            } else if (m.kind == kNConstructor()) {
+                this.report(m.ln, m.cl, "constructors cannot be 'static'");
+                m.flags = m.flags - kFlStatic();
+            } else if (m.kind == kNDestructor()) {
+                this.report(m.ln, m.cl, "destructors cannot be 'static'");
+                m.flags = m.flags - kFlStatic();
+            } else if (m.kind == kNTransform()) {
+                this.report(m.ln, m.cl, "'static' cannot be applied to a 'transform' method");
+                m.flags = m.flags - kFlStatic();
+            } else if (m.kind == kNFrom()) {
+                this.report(m.ln, m.cl, "'static' cannot be applied to a 'from' method");
+                m.flags = m.flags - kFlStatic();
+            } else if (m.kind == kNIteration()) {
+                this.report(m.ln, m.cl, "'static' cannot be applied to an 'iteration' declaration");
+                m.flags = m.flags - kFlStatic();
+            } else {
+                if (c.ckind == kCkInterface()) {
+                    Out oi = new Out(240);
+                    oi.putLit("static methods are not supported in interface '");
+                    if (cn != null) { oi.putStr(cn); } else { oi.putLit("?"); }
+                    oi.putLit("' yet (only class, copy class and abstract class methods)");
+                    this.report(m.ln, m.cl, oi.toStr());
+                    m.flags = m.flags - kFlStatic();
+                } else if (c.ckind == kCkEnum()) {
+                    Out oe = new Out(220);
+                    oe.putLit("static methods are not supported in enum '");
+                    if (cn != null) { oe.putStr(cn); } else { oe.putLit("?"); }
+                    oe.putLit("' yet (only class, copy class and abstract class methods)");
+                    this.report(m.ln, m.cl, oe.toStr());
+                    m.flags = m.flags - kFlStatic();
+                } else if (c.gen != null && c.gen.n > 0) {
+                    Out og = new Out(160);
+                    og.putLit("static methods are not supported in generic class '");
+                    if (cn != null) { og.putStr(cn); } else { og.putLit("?"); }
+                    og.putLit("' yet");
+                    this.report(m.ln, m.cl, og.toStr());
+                    m.flags = m.flags - kFlStatic();
+                } else if (m.gen != null && m.gen.n > 0) {
+                    Out om = new Out(220);
+                    om.putLit("static method '");
+                    if (m.s1 != null) { om.putStr(m.s1); } else { om.putLit("?"); }
+                    om.putLit("' cannot declare type parameters (static methods cannot be generic)");
+                    this.report(m.ln, m.cl, om.toStr());
+                    m.flags = m.flags - kFlStatic();
+                } else {
+                    if ((m.flags & kFlFinal()) != 0) {
+                        Out ofi = new Out(200);
+                        ofi.putLit("static method '");
+                        if (m.s1 != null) { ofi.putStr(m.s1); } else { ofi.putLit("?"); }
+                        ofi.putLit("' cannot be 'final' (static methods are not virtual)");
+                        this.report(m.ln, m.cl, ofi.toStr());
+                        m.flags = m.flags - kFlFinal();
+                    }
+                    if ((m.flags & kFlAbstract()) != 0 || (m.flags & kFlAbstractExplicit()) != 0) {
+                        Out oab = new Out(220);
+                        oab.putLit("static method '");
+                        if (m.s1 != null) { oab.putStr(m.s1); } else { oab.putLit("?"); }
+                        oab.putLit("' cannot be 'abstract' (static methods are not virtual)");
+                        this.report(m.ln, m.cl, oab.toStr());
+                        if ((m.flags & kFlAbstract()) != 0) { m.flags = m.flags - kFlAbstract(); }
+                        if ((m.flags & kFlAbstractExplicit()) != 0) { m.flags = m.flags - kFlAbstractExplicit(); }
+                    }
+                }
+            }
+        }
+    }
+
     public void checkClass(Node& c) {
+        this.checkStaticMemberForms(c);
         this.checkClassCycle(c);
         this.ifaceDupBad = 0;
         if (c.ckind == kCkInterface()) { this.checkInterfaceCycle(c); }
