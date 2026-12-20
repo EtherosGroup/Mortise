@@ -73,6 +73,10 @@ BASE_OPS = set(
     mfence pause lfence sfence ud2 int3
     sysret sysretq iretq pushfq popfq
     rdmsr wrmsr cpuid rdtsc cli sti swapgs
+    bswap bt bts btr btc shld shrd
+    rdrand rdseed movnti movbe
+    in out lgdt lidt ltr invlpg int
+    rdtscp rdpmc invd wbinvd clts xgetbv xsetbv
     """.split()
 )
 SSE_OPS = set(

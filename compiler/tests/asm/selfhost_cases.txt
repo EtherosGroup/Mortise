@@ -1,0 +1,377 @@
+# 自持汇编器扩展指令用例（tests/tools/selfhost-asm-diff.py --corpus extra）
+# 普通行：C 版 harness 与自持 elf 均接受且 ELF 逐字节一致
+# 「!」行：两侧均拒绝（C 版未实现助记符或非法操作数形式）
+# 工具序言：.intel_syntax/.bss __lk/.text；尾声：退出序列与 target 标签
+
+# 控制流
+call target
+call rax
+call r8
+call [rax]
+call [r8+8]
+jmp target
+jmp rax
+jmp r8
+jmp [rax]
+jmp [r8+8]
+jo target
+jno target
+jb target
+jc target
+jnae target
+jae target
+jnb target
+jnc target
+je target
+jz target
+jne target
+jnz target
+jbe target
+jna target
+ja target
+jnbe target
+js target
+jns target
+jp target
+jpe target
+jnp target
+jpo target
+jl target
+jnge target
+jge target
+jnl target
+jle target
+jng target
+jg target
+jnle target
+seto al
+setno al
+setb al
+setc al
+setnae al
+setae al
+setnb al
+setnc al
+sete al
+setz al
+setne al
+setnz al
+setbe al
+setna al
+seta al
+setnbe al
+sets al
+setns al
+setp al
+setpe al
+setnp al
+setpo al
+setl al
+setnge al
+setge al
+setnl al
+setle al
+setng al
+setg al
+setnle al
+setp byte ptr [rax]
+setz byte ptr [r8+8]
+setg r8b
+cmovo eax, ebx
+cmovno eax, ebx
+cmovb eax, ebx
+cmovc eax, ebx
+cmovnae eax, ebx
+cmovae eax, ebx
+cmovnb eax, ebx
+cmovnc eax, ebx
+cmove eax, ebx
+cmovz eax, ebx
+cmovne eax, ebx
+cmovnz eax, ebx
+cmovbe eax, ebx
+cmovna eax, ebx
+cmova eax, ebx
+cmovnbe eax, ebx
+cmovs eax, ebx
+cmovns eax, ebx
+cmovp eax, ebx
+cmovpe eax, ebx
+cmovnp eax, ebx
+cmovpo eax, ebx
+cmovl eax, ebx
+cmovnge eax, ebx
+cmovge eax, ebx
+cmovnl eax, ebx
+cmovle eax, ebx
+cmovng eax, ebx
+cmovg eax, ebx
+cmovnle eax, ebx
+cmova rax, r8
+cmovz ax, bx
+cmovne r9, [r12+8]
+cmovl eax, [rax]
+
+# C 版其余助记符
+cqo
+cwd
+cwde
+sysret
+sysretq
+sal eax, 3
+sal rax, 1
+sal byte ptr [rax], 3
+movsxd rax, [rax]
+movsxd rax, ebx
+movsxd eax, [rax]
+movsxd eax, ebx
+movsxd rax, dword ptr [r8+8]
+maxsd xmm1, xmm2
+maxsd xmm9, xmm10
+maxsd xmm1, [rax]
+maxsd xmm8, [r8+8]
+maxss xmm1, xmm2
+maxss xmm9, xmm10
+maxss xmm1, [rax]
+maxss xmm8, [r8+8]
+minsd xmm1, xmm2
+minsd xmm9, xmm10
+minsd xmm1, [rax]
+minsd xmm8, [r8+8]
+minss xmm1, xmm2
+minss xmm9, xmm10
+minss xmm1, [rax]
+minss xmm8, [r8+8]
+vtestpd xmm1, xmm2
+vtestpd xmm9, xmm10
+vtestpd xmm1, [rax]
+vtestpd ymm1, ymm2
+vtestpd ymm1, [rax]
+vtestps xmm1, xmm2
+vtestps xmm9, xmm10
+vtestps xmm1, [rax]
+vtestps ymm1, ymm2
+vtestps ymm1, [rax]
+
+# 系统与扩展指令
+lgdt [rax]
+lgdt [r8+8]
+lgdt [rip + __lk]
+lgdt word ptr [rax]
+lidt [rax]
+lidt [r8+8]
+lidt [rip + __lk]
+lidt word ptr [rax]
+invlpg [rax]
+invlpg [r8+8]
+invlpg [rip + __lk]
+ltr ax
+ltr [rax]
+ltr r8w
+ltr word ptr [r8+8]
+ltr [rip + __lk]
+int 0x80
+int 255
+int 0
+! int -1
+! int 300
+in al, 0x80
+in ax, 0x80
+in eax, 0x80
+in al, dx
+in ax, dx
+in eax, dx
+in eax, 300
+out 0x80, al
+out 0x80, ax
+out 0x80, eax
+out dx, al
+out dx, ax
+out dx, eax
+out 0x1ff, al
+bswap eax
+bswap r8d
+bswap rax
+bswap r15
+! bswap ax
+! bswap al
+shld eax, ebx, 4
+shld rax, r8, 4
+shld ax, bx, 4
+shld [rax], r8d, 4
+shld r9, r10, cl
+shld qword ptr [r12+8], r15, 3
+shld dword ptr [rax], r8d, cl
+shld dword ptr [rip + __lk], r8d, 3
+shld eax, ebx, cl
+shld rax, r8, cl
+shrd eax, ebx, 4
+shrd rax, r8, 4
+shrd ax, bx, 4
+shrd [rax], r8d, 4
+shrd r9, r10, cl
+shrd qword ptr [r12+8], r15, 3
+shrd dword ptr [rax], r8d, cl
+shrd dword ptr [rip + __lk], r8d, 3
+shrd eax, ebx, cl
+shrd rax, r8, cl
+bt eax, ebx
+bt rax, r8
+bt ax, bx
+bt r8d, r9d
+bt dword ptr [rax], 3
+bt qword ptr [rax], r8
+bt word ptr [rax], 3
+bt dword ptr [r8], r9d
+bt qword ptr [r12+8], 7
+bt qword ptr [rip + __lk], 7
+bt dword ptr [rax], r8d
+! bt [rax], 3
+! bt eax, 300
+bts eax, ebx
+bts rax, r8
+bts ax, bx
+bts r8d, r9d
+bts dword ptr [rax], 3
+bts qword ptr [rax], r8
+bts word ptr [rax], 3
+bts dword ptr [r8], r9d
+bts qword ptr [r12+8], 7
+bts qword ptr [rip + __lk], 7
+bts dword ptr [rax], r8d
+! bts [rax], 3
+! bts eax, 300
+btr eax, ebx
+btr rax, r8
+btr ax, bx
+btr r8d, r9d
+btr dword ptr [rax], 3
+btr qword ptr [rax], r8
+btr word ptr [rax], 3
+btr dword ptr [r8], r9d
+btr qword ptr [r12+8], 7
+btr qword ptr [rip + __lk], 7
+btr dword ptr [rax], r8d
+! btr [rax], 3
+! btr eax, 300
+btc eax, ebx
+btc rax, r8
+btc ax, bx
+btc r8d, r9d
+btc dword ptr [rax], 3
+btc qword ptr [rax], r8
+btc word ptr [rax], 3
+btc dword ptr [r8], r9d
+btc qword ptr [r12+8], 7
+btc qword ptr [rip + __lk], 7
+btc dword ptr [rax], r8d
+! btc [rax], 3
+! btc eax, 300
+rdrand eax
+rdrand rax
+rdrand r8
+rdrand r12
+! rdrand ax
+! rdrand al
+! rdrand [rax]
+rdseed eax
+rdseed rax
+rdseed r8
+rdseed r12
+! rdseed ax
+! rdseed al
+! rdseed [rax]
+movnti [rax], eax
+movnti [r8+8], r9
+movnti qword ptr [rax], r8
+movnti [rip + __lk], r8d
+movnti [r12+r13*4+8], r14
+! movnti [rax], ax
+! movnti [rax], al
+movbe eax, [rax]
+movbe [rax], eax
+movbe rax, [r8]
+movbe [r12+8], r15
+movbe ax, [rax]
+movbe [rax], ax
+! movbe eax, ebx
+! movbe [rax], [rbx]
+movbe word ptr [rax], ax
+rdtscp
+! rdtscp eax
+! rdtscp 1
+rdpmc
+! rdpmc eax
+! rdpmc 1
+invd
+! invd eax
+! invd 1
+wbinvd
+! wbinvd eax
+! wbinvd 1
+clts
+! clts eax
+! clts 1
+xgetbv
+! xgetbv eax
+! xgetbv 1
+xsetbv
+! xsetbv eax
+! xsetbv 1
+
+# 段寄存器与控制寄存器传送
+mov ax, ds
+mov ds, ax
+mov r8w, fs
+mov fs, r8w
+mov r8, fs
+mov fs, r8
+mov eax, fs
+mov fs, eax
+mov word ptr [r8], ds
+mov ds, word ptr [r8]
+mov [rax], ds
+mov fs, [rax]
+mov ds, eax
+mov rax, fs
+mov cs, ax
+mov gs, r15
+mov r15w, cs
+mov rax, cr0
+mov r8, cr3
+mov cr4, rbx
+mov cr8, r8
+mov r8, cr8
+mov rax, cr8
+mov cr5, rax
+mov rax, cr1
+mov rax, cr15
+mov cr15, rax
+! mov eax, cr0
+! mov cr0, eax
+! mov rax, cr16
+! mov rax, cr
+! mov ax, cr0
+
+# C 版未支持
+! cmpxchg8b [rax]
+! cmpxchg8b qword ptr [rax]
+! cmpxchg16b [rax]
+! lmsw ax
+! lmsw word ptr [rax]
+! sgdt [rax]
+! sidt [rax]
+! lsl eax, ebx
+! lar eax, ebx
+! str ax
+! lldt ax
+! sldt ax
+! clc
+! stc
+! cmc
+! lahf
+! sahf
+! xlat
+! nop
+! movabs rax, 1
+! enter 16, 0

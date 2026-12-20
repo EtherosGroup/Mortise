@@ -13,7 +13,8 @@ import mortise.lang.system::*;
  * 用法：selfhost-elf [--target host|windows] [--elf|--obj|--shared] [input.s|-] [-o output.elf]
  * 范围：.text/.rodata/.data/.bss 与显式 .section、.global/.globl/.weak、
  *       .asciz/.string/.ascii、.byte/.zero/.quad/.double、.align/.p2align、标签与符号引用
- *       SSE 表与 AVX/VEX 表（参考 C src/elf.c）、十进制浮点常量 IEEE-754 位模式
+ *       SSE/AVX/VEX 表（同 C src/elf.c）、整数/系统/原子/位操作/端口 IO/段与控制寄存器传送、
+ *       十进制浮点常量 IEEE-754 位模式
  *       主机目标 hlt 展开、两遍汇编、段布局、symtab/strtab/shstrtab、ELF 头与 2 个 PT_LOAD
  *       --obj：ET_REL 节头、节符号与全局/未定义符号、R_X86_64_64/PC32/PLT32 重定位、
  *       .rela.<段>、.symtab/.strtab/.shstrtab、.mortise 元数据段
@@ -25,8 +26,10 @@ import mortise.lang.system::*;
  *       .idata 布局同 C src/elf.c mc_pe_assemble；自定义节报错
  * 对拍：tests/tools/selfhost-elf-diff.py（--elf）；tests/tools/selfhost-obj-diff.py（--obj）；
  *       tests/tools/selfhost-shared-diff.py（--shared）；tests/tools/selfhost-debug-diff.py（-g）；
- *       tests/tools/selfhost-pe-diff.py（--target windows）
- * 未覆盖：EVEX/AVX-512、--target tenon、ET_DYN 加载器行为、PE 动态导入与重定位
+ *       tests/tools/selfhost-pe-diff.py（--target windows）；
+ *       tests/tools/selfhost-asm-diff.py（指令编码：fixtures/encoding/parity/extra/matrix）
+ * 未覆盖：EVEX/AVX-512、--target tenon、ET_DYN 加载器行为、PE 动态导入与重定位；
+ *       C src/elf.c 未实现的 cmpxchg8b/cmpxchg16b/lmsw 等助记符
  */
 
 /* ---------- 字符与字符串 ---------- */
@@ -162,6 +165,18 @@ s64 parseDec(char[] s) {
     }
     if (neg) { return (s64)((u64)0 - v); }
     return (s64)v;
+}
+
+/* 十进制立即数全文校验（strtoll 口径：可选符号、全数字、尾随空白） */
+bool validDecLit(char[] s) {
+    s32 i = 0;
+    s32 n = slen(s);
+    while (i < n && isSpace(chAt(s, i))) { i = i + 1; }
+    if (i < n && (chAt(s, i) == 45 || chAt(s, i) == 43)) { i = i + 1; }
+    if (i >= n || !isDigit(chAt(s, i))) { return false; }
+    while (i < n && isDigit(chAt(s, i))) { i = i + 1; }
+    while (i < n && isSpace(chAt(s, i))) { i = i + 1; }
+    return i >= n;
 }
 
 s64 sign16(s64 v) {
@@ -1416,7 +1431,9 @@ class Asm {
                     char[] rn = dupCStr(tok);
                     if (star >= 0) {
                         char[] scs = sliceCStr(tok, star + 1, tl);
+                        if (!validDecLit(scs)) { return false; }
                         sc = (s32)parseDec(scs);
+                        if (sc != 2 && sc != 4 && sc != 8) { return false; }
                         rn = sliceCStr(tok, 0, star);
                     }
                     if (this.regCode(rn)) {
@@ -1424,7 +1441,7 @@ class Asm {
                         o.base = rc;
                         o.disp = 0;
                         o.index = idx;
-                        if (sc == 2 || sc == 4 || sc == 8) { o.scale = sc; } else { o.scale = 1; }
+                        o.scale = sc;
                         s32 rest = dv + tl;
                         while (rest < len && isSpace(chAt(buf, rest))) { rest = rest + 1; }
                         if (rest < len && (chAt(buf, rest) == 43 || chAt(buf, rest) == 45)) {
@@ -1432,8 +1449,11 @@ class Asm {
                             rest = rest + 1;
                             while (rest < len && isSpace(chAt(buf, rest))) { rest = rest + 1; }
                             char[] ds = sliceCStr(buf, rest, len);
+                            if (!validDecLit(ds)) { return false; }
                             o.disp = parseDec(ds);
                             if (n2) { o.disp = 0 - o.disp; }
+                        } else if (rest < len) {
+                            return false;
                         }
                         return true;
                     }
@@ -1441,6 +1461,7 @@ class Asm {
             }
             o.base = rc;
             char[] ds = sliceCStr(buf, dv, len);
+            if (!validDecLit(ds)) { return false; }
             o.disp = parseDec(ds);
             if (neg) { o.disp = 0 - o.disp; }
             return true;
@@ -2164,6 +2185,13 @@ class Asm {
         if (eqC(op, "sfence")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(174); this.put8(248); return; }
         if (eqC(op, "ud2")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(11); return; }
         if (eqC(op, "int3")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(204); return; }
+        if (eqC(op, "rdtscp")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(1); this.put8(249); return; }
+        if (eqC(op, "rdpmc")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(51); return; }
+        if (eqC(op, "invd")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(8); return; }
+        if (eqC(op, "wbinvd")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(9); return; }
+        if (eqC(op, "clts")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(6); return; }
+        if (eqC(op, "xgetbv")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(1); this.put8(208); return; }
+        if (eqC(op, "xsetbv")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(1); this.put8(209); return; }
         if (eqC(op, "cdq")) { this.put8(153); return; }
         if (eqC(op, "cqo")) { this.put8(72); this.put8(153); return; }
         if (eqC(op, "cwde")) { this.put8(152); return; }
@@ -2272,6 +2300,17 @@ class Asm {
                 return;
             }
         }
+        if (eqC(op, "int")) { this.instInt(); return; }
+        if (eqC(op, "in") || eqC(op, "out")) { this.instInOut(op); return; }
+        if (eqC(op, "lgdt") || eqC(op, "lidt")) { this.instLgdt(op); return; }
+        if (eqC(op, "invlpg")) { this.instInvlpg(); return; }
+        if (eqC(op, "ltr")) { this.instLtr(); return; }
+        if (eqC(op, "bswap")) { this.instBswap(); return; }
+        if (eqC(op, "shld") || eqC(op, "shrd")) { this.instShld(op); return; }
+        if (eqC(op, "bt") || eqC(op, "bts") || eqC(op, "btr") || eqC(op, "btc")) { this.instBt(op); return; }
+        if (eqC(op, "rdrand") || eqC(op, "rdseed")) { this.instRdrand(op); return; }
+        if (eqC(op, "movnti")) { this.instMovnti(); return; }
+        if (eqC(op, "movbe")) { this.instMovbe(); return; }
         if (this.instSse(op)) { return; }
         if (this.instVex(op)) { return; }
         this.failText("unknown instruction ", op, "");
@@ -2284,11 +2323,40 @@ class Asm {
         Oper& a = this.oa;
         Oper& b = this.ob;
         if (a.type == otSeg() || (this.has2 && b.type == otSeg())) {
-            this.failLit("mov segment-register operands unsupported");
+            if (a.type == otSeg() && this.has2 && b.type != otSeg() && b.type != otImm()
+                && (b.type == otMem() || (b.type == otReg() && b.size >= 2))) {
+                this.emitRex(0, none, b);
+                this.put8(142);
+                this.encRm(a.reg, b);
+                return;
+            }
+            if (a.type != otSeg() && a.type != otImm() && this.has2 && b.type == otSeg()
+                && (a.type == otMem() || (a.type == otReg() && a.size >= 2))) {
+                if (a.type == otReg() && a.size == 2) { this.put8(102); }
+                this.emitRex(0, none, a);
+                this.put8(140);
+                this.encRm(b.reg, a);
+                return;
+            }
+            this.failLit("mov segment-register operands require r/m16 or r/m32/r/m64");
             return;
         }
         if (a.type == otCr() || (this.has2 && b.type == otCr())) {
-            this.failLit("mov control-register operands unsupported");
+            if (a.type == otCr() && this.has2 && b.type == otReg() && b.size == 8) {
+                this.emitRex(0, a, b);
+                this.put8(15);
+                this.put8(34);
+                this.encRm(a.reg, b);
+                return;
+            }
+            if (a.type == otReg() && a.size == 8 && this.has2 && b.type == otCr()) {
+                this.emitRex(0, b, a);
+                this.put8(15);
+                this.put8(32);
+                this.encRm(b.reg, a);
+                return;
+            }
+            this.failLit("mov control-register operands require r64 and cr0..cr15");
             return;
         }
         if (a.type == otReg() && a.size == 0) { a.size = 8; }
@@ -2774,6 +2842,249 @@ class Asm {
             this.put8(233);
             this.emitRel32Sym(a.sym, 2, 0);
         }
+    }
+
+    /* ----- 系统 / 原子 / 位操作 / 字节交换 ----- */
+
+    public void instInt() {
+        Oper& a = this.oa;
+        if (this.has2 || a.type != otImm()) {
+            this.failLit("int requires an 8-bit immediate operand");
+            return;
+        }
+        if (a.imm < 0 || a.imm > 255) {
+            this.failImm("int", a.imm, 8);
+            return;
+        }
+        this.put8(205);
+        this.outImmLe(a.imm, 1);
+    }
+
+    public void instInOut(char[] op) {
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        if (!this.has2) {
+            this.failText(op, " requires two operands", "");
+            return;
+        }
+        if (eqC(op, "in")) {
+            if (a.type != otReg() || a.reg != 0 || (a.size != 1 && a.size != 2 && a.size != 4)) {
+                this.failText(op, " data operand must be al, ax or eax", "");
+                return;
+            }
+            if (b.type == otImm()) {
+                if (a.size == 2) { this.put8(102); }
+                this.put8(a.size == 1 ? 228 : 229);
+                this.outImmLe(b.imm, 1);
+                return;
+            }
+            if (b.type == otReg() && b.reg == 2 && b.size == 2) {
+                if (a.size == 2) { this.put8(102); }
+                this.put8(a.size == 1 ? 236 : 237);
+                return;
+            }
+            this.failText(op, " port operand must be dx or an 8-bit immediate", "");
+            return;
+        }
+        if (b.type != otReg() || b.reg != 0 || (b.size != 1 && b.size != 2 && b.size != 4)) {
+            this.failText(op, " data operand must be al, ax or eax", "");
+            return;
+        }
+        if (a.type == otImm()) {
+            if (b.size == 2) { this.put8(102); }
+            this.put8(b.size == 1 ? 230 : 231);
+            this.outImmLe(a.imm, 1);
+            return;
+        }
+        if (a.type == otReg() && a.reg == 2 && a.size == 2) {
+            if (b.size == 2) { this.put8(102); }
+            this.put8(b.size == 1 ? 238 : 239);
+            return;
+        }
+        this.failText(op, " port operand must be dx or an 8-bit immediate", "");
+    }
+
+    public void instLgdt(char[] op) {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        if (this.has2 || a.type != otMem()) {
+            this.failText(op, " requires a memory operand", "");
+            return;
+        }
+        this.emitRex(0, none, a);
+        this.put8(15);
+        this.put8(1);
+        if (eqC(op, "lgdt")) { this.encRm(2, a); } else { this.encRm(3, a); }
+    }
+
+    public void instInvlpg() {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        if (this.has2 || a.type != otMem()) {
+            this.failLit("invlpg requires a memory operand");
+            return;
+        }
+        this.emitRex(0, none, a);
+        this.put8(15);
+        this.put8(1);
+        this.encRm(7, a);
+    }
+
+    public void instLtr() {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        if (this.has2 || (a.type != otReg() && a.type != otMem())) {
+            this.failLit("ltr requires a register or memory operand");
+            return;
+        }
+        this.emitRex(0, none, a);
+        this.put8(15);
+        this.put8(0);
+        this.encRm(3, a);
+    }
+
+    public void instBswap() {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        if (this.has2 || a.type != otReg() || (a.size != 4 && a.size != 8)) {
+            this.failLit("bswap requires r32 or r64");
+            return;
+        }
+        this.emitRex(this.bw(a.size == 8), none, a);
+        this.put8(15);
+        this.put8(200 | (a.reg & 7));
+    }
+
+    public void instShld(char[] op) {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        Oper& c = this.oc;
+        if (!this.has3 || (a.type != otReg() && a.type != otMem()) || b.type != otReg()) {
+            this.failText(op, " requires r/m, r, imm8 or cl", "");
+            return;
+        }
+        bool isImm = c.type == otImm();
+        bool isCl = c.type == otReg() && c.reg == 1 && c.size == 1;
+        if (!isImm && !isCl) {
+            this.failText(op, " count must be imm8 or cl", "");
+            return;
+        }
+        if (isImm) { this.imm8Check(op, c.imm); }
+        s32 sz = b.size;
+        if (a.type == otReg()) { sz = a.size; } else if (a.size != 0) { sz = a.size; }
+        if (sz != 2 && sz != 4 && sz != 8) {
+            this.failText("unsupported width for ", op, "");
+            return;
+        }
+        if (sz == 2) { this.put8(102); }
+        this.emitRex(this.bw(sz == 8), b, a);
+        s32 base = 165;
+        if (eqC(op, "shld")) { if (isImm) { base = 164; } }
+        else { if (isImm) { base = 172; } else { base = 173; } }
+        this.put8(15);
+        this.put8(base);
+        if (isImm) { this.ripTail = 1; }
+        this.encRm(b.reg, a);
+        this.ripTail = 0;
+        if (isImm) { this.outImmLe(c.imm, 1); }
+    }
+
+    public void instBt(char[] op) {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        if (this.has3 || (a.type != otReg() && a.type != otMem()) || !this.has2) {
+            this.failText(op, " requires r/m, r or r/m, imm8", "");
+            return;
+        }
+        s32 ext = 4;
+        s32 oc = 163;
+        if (eqC(op, "bts")) { ext = 5; oc = 171; }
+        else if (eqC(op, "btr")) { ext = 6; oc = 179; }
+        else if (eqC(op, "btc")) { ext = 7; oc = 187; }
+        if (a.type == otMem() && a.size == 0) {
+            this.failText(op, " memory operand requires a width qualifier", "");
+            return;
+        }
+        s32 sz = a.size;
+        if (sz != 2 && sz != 4 && sz != 8) {
+            this.failText("unsupported width for ", op, "");
+            return;
+        }
+        bool isImm = b.type == otImm();
+        if (isImm) { this.imm8Check(op, b.imm); }
+        else if (b.type != otReg()) {
+            this.failText(op, " bit index must be a register or imm8", "");
+            return;
+        }
+        if (sz == 2) { this.put8(102); }
+        if (isImm) {
+            this.emitRex(this.bw(sz == 8), none, a);
+            this.put8(15);
+            this.put8(186);
+            this.ripTail = 1;
+            this.encRm(ext, a);
+            this.ripTail = 0;
+            this.outImmLe(b.imm, 1);
+            return;
+        }
+        this.emitRex(this.bw(sz == 8), b, a);
+        this.put8(15);
+        this.put8(oc);
+        this.encRm(b.reg, a);
+    }
+
+    public void instRdrand(char[] op) {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        if (this.has2 || a.type != otReg() || (a.size != 4 && a.size != 8)) {
+            this.failText(op, " requires r32 or r64", "");
+            return;
+        }
+        this.emitRex(this.bw(a.size == 8), none, a);
+        this.put8(15);
+        this.put8(199);
+        if (eqC(op, "rdrand")) { this.encRm(6, a); } else { this.encRm(7, a); }
+    }
+
+    public void instMovnti() {
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        if (this.has3 || a.type != otMem() || !this.has2 || b.type != otReg()
+            || (b.size != 4 && b.size != 8)) {
+            this.failLit("movnti requires m32/m64, r32/r64");
+            return;
+        }
+        this.encSse(0, 15, 195, true, b, 0, a, this.bw(b.size == 8));
+    }
+
+    public void instMovbe() {
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        if (!this.has2 || this.has3) {
+            this.failLit("movbe requires r, m or m, r operands");
+            return;
+        }
+        if (a.type == otReg() && b.type == otMem()) {
+            s32 sz = a.size;
+            if (sz != 2 && sz != 4 && sz != 8) {
+                this.failLit("unsupported width for movbe");
+                return;
+            }
+            this.encSse(sz == 2 ? 102 : 0, 56, 240, true, a, 0, b, this.bw(sz == 8));
+            return;
+        }
+        if (a.type == otMem() && b.type == otReg()) {
+            s32 sz = b.size;
+            if (sz != 2 && sz != 4 && sz != 8) {
+                this.failLit("unsupported width for movbe");
+                return;
+            }
+            this.encSse(sz == 2 ? 102 : 0, 56, 241, true, b, 0, a, this.bw(sz == 8));
+            return;
+        }
+        this.failLit("movbe requires r, m or m, r operands");
     }
 
     /* ----- SSE / 扩展指令 ----- */
