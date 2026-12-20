@@ -4,11 +4,13 @@ import mortise.io.fs::*;
 import mortise.lang.system::*;
 
 /*
- * selfhost/elf.mortise —— 自持汇编器/ELF 写入原型（阶段 C）
+ * selfhost/elf.mortise —— 自持汇编器/ELF/PE 写入原型（阶段 C）
  *
  * 输入：mortisec --emit 产出的 Intel 语法汇编文本；文件参数或 stdin（无输入参数或 -）
- * 输出：默认 ET_EXEC ELF；--obj 产出 ET_REL；--shared 产出 ET_DYN；-o <文件> 写文件，无 -o 写 stdout
- * 用法：selfhost-elf [--obj|--shared] [input.s|-] [-o output.elf]
+ * 输出：默认 ET_EXEC ELF；--obj 产出 ET_REL；--shared 产出 ET_DYN；
+ *       --target windows 产出 PE32+（固定基址 0x140000000、节 .text/.rdata/.data/.bss/.idata、
+ *       KERNEL32 导入表 12 项）；-o <文件> 写文件，无 -o 写 stdout
+ * 用法：selfhost-elf [--target host|windows] [--elf|--obj|--shared] [input.s|-] [-o output.elf]
  * 范围：.text/.rodata/.data/.bss 与显式 .section、.global/.globl/.weak、
  *       .asciz/.string/.ascii、.byte/.zero/.quad/.double、.align/.p2align、标签与符号引用
  *       SSE 表与 AVX/VEX 表（参考 C src/elf.c）、十进制浮点常量 IEEE-754 位模式
@@ -19,9 +21,12 @@ import mortise.lang.system::*;
  *       .dynsym/.dynstr、.mortise 元数据段；无程序头，入口 0
  *       -g 输入：.file/.loc → .debug_line（DWARF v4，64 位地址）、最小 .debug_info/.debug_abbrev；
  *       ET_REL 另出 .rela.debug_line/.rela.debug_info，ET_EXEC/ET_DYN 地址直接写入
+ *       --target windows：PE32+ 写入，入口 _start、ExitProcess 退出、KERNEL32 导入表与 IAT、
+ *       .idata 布局同 C src/elf.c mc_pe_assemble；自定义节报错
  * 对拍：tests/tools/selfhost-elf-diff.py（--elf）；tests/tools/selfhost-obj-diff.py（--obj）；
- *       tests/tools/selfhost-shared-diff.py（--shared）；tests/tools/selfhost-debug-diff.py（-g）
- * 未覆盖：EVEX/AVX-512、PE、--target 非宿主目标
+ *       tests/tools/selfhost-shared-diff.py（--shared）；tests/tools/selfhost-debug-diff.py（-g）；
+ *       tests/tools/selfhost-pe-diff.py（--target windows）
+ * 未覆盖：EVEX/AVX-512、--target tenon、ET_DYN 加载器行为、PE 动态导入与重定位
  */
 
 /* ---------- 字符与字符串 ---------- */
@@ -847,6 +852,42 @@ class SseEnt {
     }
 }
 
+/* ---------- PE32+ 常量与导入表 ---------- */
+
+/* 镜像基址 0x140000000、节对齐 0x1000、文件对齐 0x200、头大小 0x400 */
+u64 peImageBase() { return 5368709120; }
+s32 peImportCount() { return 12; }
+
+/* 导入函数名与 C src/elf.c pe_import_names 顺序一致 */
+char[] peImportName(s32 i) {
+    if (i == 0) { return "ExitProcess"; }
+    if (i == 1) { return "GetStdHandle"; }
+    if (i == 2) { return "WriteFile"; }
+    if (i == 3) { return "VirtualAlloc"; }
+    if (i == 4) { return "GetSystemTimePreciseAsFileTime"; }
+    if (i == 5) { return "QueryPerformanceCounter"; }
+    if (i == 6) { return "QueryPerformanceFrequency"; }
+    if (i == 7) { return "Sleep"; }
+    if (i == 8) { return "GetCurrentProcessId"; }
+    if (i == 9) { return "GetCommandLineW"; }
+    if (i == 10) { return "GetEnvironmentStringsW"; }
+    if (i == 11) { return "FreeEnvironmentStringsW"; }
+    return "";
+}
+
+/* PE 节名：kind 0..3 = .text/.rdata/.data/.bss，-1 = .idata */
+char[] peSecName(s32 kind) {
+    if (kind == 0) { return ".text"; }
+    if (kind == 1) { return ".rdata"; }
+    if (kind == 2) { return ".data"; }
+    if (kind == 3) { return ".bss"; }
+    return ".idata";
+}
+
+s32 peAlign(s32 v, s32 a) {
+    return (s32)alignUp((u64)v, (u64)a);
+}
+
 /* ---------- 汇编器 ---------- */
 
 class Asm {
@@ -921,6 +962,27 @@ class Asm {
     public s32 dlineCap;
     public DbgFile[] dbgFiles;
     public s32 dbgNfiles;
+    public bool peMode;
+    public s32 peNsec;
+    public s32[] peKind;
+    public u64[] peVsize;
+    public u64[] peChars;
+    public s32[] peRva;
+    public s32[] peRawSize;
+    public s32[] peRawOff;
+    public s32 peImageSize;
+    public s32 peFileLen;
+    public s32 peBssSize;
+    public s32 peCodeRaw;
+    public s32 peInitRaw;
+    public s32 peBaseCode;
+    public s32 peIdataRva;
+    public s32 peIdataOff;
+    public s32 peIltOff;
+    public s32 peIatOff;
+    public s32 peDllOff;
+    public s32[] peHn;
+    public ABuf peIdata;
 
     public Asm(char[] text) {
         this.src = text;
@@ -958,6 +1020,29 @@ class Asm {
         this.elfOut = null;
         this.objMode = false;
         this.dynMode = false;
+        this.peMode = false;
+        this.peNsec = 0;
+        s32 peSecCap = 5;
+        s32 peImpCap = 12;
+        this.peKind = new s32[peSecCap];
+        this.peVsize = new u64[peSecCap];
+        this.peChars = new u64[peSecCap];
+        this.peRva = new s32[peSecCap];
+        this.peRawSize = new s32[peSecCap];
+        this.peRawOff = new s32[peSecCap];
+        this.peImageSize = 0;
+        this.peFileLen = 0;
+        this.peBssSize = 0;
+        this.peCodeRaw = 0;
+        this.peInitRaw = 0;
+        this.peBaseCode = 4096;
+        this.peIdataRva = 0;
+        this.peIdataOff = 0;
+        this.peIltOff = 40;
+        this.peIatOff = 144;
+        this.peDllOff = 0;
+        this.peHn = new s32[peImpCap];
+        this.peIdata = new ABuf(256);
         s32 rc = 64;
         this.relocCap = rc;
         this.relocs = new Reloc[rc];
@@ -4369,6 +4454,120 @@ s32 cap = 20;
         }
     }
 
+    /* ----- PE32+ 布局（--target windows） ----- */
+
+    public void peAddSec(s32 kind, u64 vsize, u64 chars) {
+        s32 n = this.peNsec;
+        this.peKind[n] = kind;
+        this.peVsize[n] = vsize;
+        this.peChars[n] = chars;
+        this.peNsec = n + 1;
+    }
+
+    /* .idata：两个导入描述符 40B、ILT 13 项、IAT 13 项、Hint/Name 串、DLL 名 */
+    public void peBuildIdata() {
+        this.peIltOff = 40;
+        this.peIatOff = this.peIltOff + (peImportCount() + 1) * 8;
+        ABuf id = new ABuf(256);
+        id.zeros(this.peIatOff + (peImportCount() + 1) * 8);
+        s32 i = 0;
+        while (i < peImportCount()) {
+            this.peHn[i] = id.n;
+            id.putU64(0, 2);
+            id.putCStr(peImportName(i));
+            id.put((char)0);
+            if ((id.n & 1) != 0) { id.put((char)0); }
+            i = i + 1;
+        }
+        this.peDllOff = id.n;
+        id.putCStr("KERNEL32.dll");
+        id.put((char)0);
+        if ((id.n & 1) != 0) { id.put((char)0); }
+        this.peIdata = id;
+    }
+
+    /* 节 RVA / 文件偏移、段基址、符号地址与 PE 头统计 */
+    public void layoutPe() {
+        u64 textSize = (u64)this.secs[0].cnt.n;
+        u64 rdataSize = (u64)this.secs[1].cnt.n;
+        u64 dataSize = (u64)this.secs[2].cnt.n;
+        u64 bssSize = (u64)this.secs[3].cnt.n;
+        this.peNsec = 0;
+        if (textSize > 0) { this.peAddSec(0, textSize, 0x60000020); }
+        if (rdataSize > 0) { this.peAddSec(1, rdataSize, 0x40000040); }
+        if (dataSize > 0) { this.peAddSec(2, dataSize, 0xC0000040); }
+        if (bssSize > 0) { this.peAddSec(3, bssSize, 0xC0000080); }
+        this.peAddSec(-1, (u64)this.peIdata.n, 0xC0000040);
+
+        s32 rva = 4096;
+        s32 off = 1024;
+        s32 i = 0;
+        while (i < this.peNsec) {
+            this.peRva[i] = rva;
+            if (this.peKind[i] == 3) {
+                this.peRawSize[i] = 0;
+                this.peRawOff[i] = 0;
+            } else {
+                this.peRawSize[i] = peAlign((s32)this.peVsize[i], 512);
+                this.peRawOff[i] = off;
+                off = off + this.peRawSize[i];
+            }
+            rva = peAlign(rva + (s32)this.peVsize[i], 4096);
+            i = i + 1;
+        }
+        this.peImageSize = rva;
+        this.peFileLen = off;
+        this.peIdataRva = this.peRva[this.peNsec - 1];
+        this.peIdataOff = this.peRawOff[this.peNsec - 1];
+        this.peBssSize = (s32)bssSize;
+
+        s32 k = 0;
+        while (k < 5) {
+            this.secs[k].base = 0;
+            k = k + 1;
+        }
+        i = 0;
+        while (i < this.peNsec) {
+            s32 kind = this.peKind[i];
+            if (kind >= 0) { this.secs[kind].base = peImageBase() + (u64)this.peRva[i]; }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.nsyms) {
+            if (this.syms[i].defined && this.syms[i].sec >= 0 && this.syms[i].sec < 5) {
+                this.syms[i].addr = this.secs[this.syms[i].sec].base + this.syms[i].addr;
+            }
+            i = i + 1;
+        }
+        this.peCodeRaw = 0;
+        this.peInitRaw = 0;
+        this.peBaseCode = 4096;
+        i = 0;
+        while (i < this.peNsec) {
+            s32 kind = this.peKind[i];
+            if (kind == 0) {
+                this.peCodeRaw = this.peRawSize[i];
+                this.peBaseCode = this.peRva[i];
+            } else if (kind != 3) {
+                this.peInitRaw = this.peInitRaw + this.peRawSize[i];
+            }
+            i = i + 1;
+        }
+    }
+
+    /* IAT 槽位：__imp_<名> 解析到 .idata 的 IAT 表项地址 */
+    public void defPeImports() {
+        s32 i = 0;
+        while (i < peImportCount()) {
+            ABuf b = new ABuf(32);
+            b.putLit("__imp_");
+            b.putCStr(peImportName(i));
+            u64 addr = peImageBase() + (u64)this.peIdataRva + (u64)this.peIatOff + (u64)(i * 8);
+            this.defSym(b.toCStr(), addr, -1);
+            i = i + 1;
+        }
+    }
+
     public bool runPass(bool real) {
         this.real = real;
         this.cur = 0;
@@ -4390,8 +4589,24 @@ s32 cap = 20;
 
     public bool runPasses() {
         if (!this.runPass(false)) { return false; }
+        if (this.peMode) {
+            /* PE 只接受基础节：.mortise 之后的显式节均报错（同 C mc_pe_assemble） */
+            if (this.nsec > 5) {
+                ABuf m = new ABuf(192);
+                m.putLit("PE output does not support custom section '");
+                m.putCStr(this.secs[5].name);
+                m.putLit("' (use --obj or --emit on a non-Windows target)");
+                this.errText = m.toCStr();
+                this.errLine = 0;
+                this.hasErr = true;
+                return false;
+            }
+            this.peBuildIdata();
+            this.layoutPe();
+            this.defPeImports();
+        }
         /* ET_REL/ET_DYN 不做段基址布局：段内偏移作符号值与重定位偏移，ET_DYN 地址在写入阶段分配 */
-        if (!this.objMode && !this.dynMode) { this.layout(); }
+        else if (!this.objMode && !this.dynMode) { this.layout(); }
         if (!this.runPass(true)) { return false; }
         return true;
     }
@@ -4652,6 +4867,17 @@ s32 cap = 20;
         u64 x = v;
         s32 i = 0;
         while (i < 8) {
+            b[at + i] = (char)((s32)(x & 255));
+            x = x >> 8;
+            i = i + 1;
+        }
+    }
+
+    /* 32 位无符号字段（PE 节 characteristics） */
+    public void e32u(char[] b, s32 at, u64 v) {
+        u64 x = v;
+        s32 i = 0;
+        while (i < 4) {
             b[at + i] = (char)((s32)(x & 255));
             x = x >> 8;
             i = i + 1;
@@ -4927,6 +5153,125 @@ s32 cap = 20;
         }
 
         this.elfOut = elf;
+        return true;
+    }
+
+    /* PE32+ 执行文件：DOS/NT 头、非空基础节、.idata 导入表与 IAT */
+    public bool buildPe() {
+        s32 stIdx = this.findSymIdx("_start");
+        if (stIdx < 0 || !this.syms[stIdx].defined) {
+            this.errText = "undefined symbol '_start'";
+            this.errLine = 0;
+            return false;
+        }
+        s32 entryRva = (s32)(this.syms[stIdx].addr - peImageBase());
+        char[] pe = new char[this.peFileLen];
+        s32 z = 0;
+        while (z < this.peFileLen) {
+            pe[z] = 0;
+            z = z + 1;
+        }
+
+        /* DOS 头（无 stub）与 NT 头 */
+        this.e8(pe, 0, 77);
+        this.e8(pe, 1, 90);
+        this.e32(pe, 0x3C, 0x40);
+        this.e8(pe, 0x40, 80);
+        this.e8(pe, 0x41, 69);
+        this.e8(pe, 0x42, 0);
+        this.e8(pe, 0x43, 0);
+        s32 coff = 0x44;
+        this.e16(pe, coff + 0, 0x8664);
+        this.e16(pe, coff + 2, this.peNsec);
+        this.e32(pe, coff + 4, 0);
+        this.e32(pe, coff + 8, 0);
+        this.e32(pe, coff + 12, 0);
+        this.e16(pe, coff + 16, 0xF0);
+        this.e16(pe, coff + 18, 0x0022);
+
+        s32 opt = coff + 20;
+        this.e16(pe, opt + 0, 0x20B);
+        this.e8(pe, opt + 2, 1);
+        this.e8(pe, opt + 3, 0);
+        this.e32(pe, opt + 4, this.peCodeRaw);
+        this.e32(pe, opt + 8, this.peInitRaw);
+        this.e32(pe, opt + 12, this.peBssSize);
+        this.e32(pe, opt + 16, entryRva);
+        this.e32(pe, opt + 20, this.peBaseCode);
+        this.e64(pe, opt + 24, peImageBase());
+        this.e32(pe, opt + 32, 4096);
+        this.e32(pe, opt + 36, 512);
+        this.e16(pe, opt + 40, 6);
+        this.e16(pe, opt + 42, 0);
+        this.e16(pe, opt + 44, 0);
+        this.e16(pe, opt + 46, 0);
+        this.e16(pe, opt + 48, 6);
+        this.e16(pe, opt + 50, 0);
+        this.e32(pe, opt + 52, 0);
+        this.e32(pe, opt + 56, this.peImageSize);
+        this.e32(pe, opt + 60, 1024);
+        this.e32(pe, opt + 64, 0);
+        this.e16(pe, opt + 68, 3);
+        this.e16(pe, opt + 70, 0x0100);
+        this.e64(pe, opt + 72, 0x100000);
+        this.e64(pe, opt + 80, 0x1000);
+        this.e64(pe, opt + 88, 0x100000);
+        this.e64(pe, opt + 96, 0x1000);
+        this.e32(pe, opt + 104, 0);
+        this.e32(pe, opt + 108, 16);
+        this.e32(pe, opt + 112 + 8, this.peIdataRva);
+        this.e32(pe, opt + 112 + 12, 40);
+        this.e32(pe, opt + 112 + 96, this.peIdataRva + this.peIatOff);
+        this.e32(pe, opt + 112 + 100, (peImportCount() + 1) * 8);
+
+        /* 节表 */
+        s32 sh = opt + 0xF0;
+        s32 i = 0;
+        while (i < this.peNsec) {
+            s32 p = sh + i * 40;
+            char[] nm = peSecName(this.peKind[i]);
+            s32 nl = slen(nm);
+            if (nl > 8) { nl = 8; }
+            s32 j = 0;
+            while (j < nl) {
+                pe[p + j] = nm[j];
+                j = j + 1;
+            }
+            this.e32(pe, p + 8, (s32)this.peVsize[i]);
+            this.e32(pe, p + 12, this.peRva[i]);
+            this.e32(pe, p + 16, this.peRawSize[i]);
+            this.e32(pe, p + 20, this.peRawOff[i]);
+            this.e32u(pe, p + 36, this.peChars[i]);
+            i = i + 1;
+        }
+
+        /* 节内容：bss 只有 VirtualSize */
+        i = 0;
+        while (i < this.peNsec) {
+            s32 kind = this.peKind[i];
+            if (kind >= 0 && kind != 3 && this.peRawSize[i] > 0) {
+                this.ecopy(pe, this.peRawOff[i], this.secs[kind].dat.d, (s32)this.peVsize[i]);
+            }
+            i = i + 1;
+        }
+
+        /* 导入表：描述符 / ILT / IAT / Hint-Name / DLL 名 */
+        s32 idOff = this.peIdataOff;
+        this.ecopy(pe, idOff, this.peIdata.d, this.peIdata.n);
+        this.e32(pe, idOff + 0, this.peIdataRva + this.peIltOff);
+        this.e32(pe, idOff + 4, 0);
+        this.e32(pe, idOff + 8, 0);
+        this.e32(pe, idOff + 12, this.peIdataRva + this.peDllOff);
+        this.e32(pe, idOff + 16, this.peIdataRva + this.peIatOff);
+        i = 0;
+        while (i < peImportCount()) {
+            u64 hintRva = (u64)(this.peIdataRva + this.peHn[i]);
+            this.e64(pe, idOff + this.peIltOff + i * 8, hintRva);
+            this.e64(pe, idOff + this.peIatOff + i * 8, hintRva);
+            i = i + 1;
+        }
+
+        this.elfOut = pe;
         return true;
     }
 
@@ -5571,10 +5916,19 @@ s32 cap = 20;
 
 /* ---------- hlt 展开、输入与入口 ---------- */
 
-/* 与 C replace_hlt 一致：行首四空格 hlt 换成宿主 exit(60)；#asm 标记区间内保留 */
-char[] replaceHlt(char[] src) {
+/* 与 C replace_hlt 一致：行首四空格 hlt 换成宿主 exit(60)；#asm 标记区间内保留；
+ * Windows 目标原样返回（退出序列直接用 ExitProcess） */
+char[] replaceHlt(char[] src, bool windows) {
     s32 n = slen(src);
     ABuf out = new ABuf(n + 64);
+    if (windows) {
+        s32 p = 0;
+        while (p < n) {
+            out.put(src[p]);
+            p = p + 1;
+        }
+        return out.toCStr();
+    }
     s32 p = 0;
     bool inAsm = false;
     char[] pat = "    hlt\n";
@@ -5618,7 +5972,7 @@ char[] readStdin() {
 s32 main(char** args) {
     s32 argc = argsCount(args);
     if (argc >= 2 && (argEquals(args, 1, "-h") || argEquals(args, 1, "--help"))) {
-        char[] u = "usage: selfhost-elf [--obj|--shared] [input.s|-] [-o output.elf]\n";
+        char[] u = "usage: selfhost-elf [--target host|windows] [--elf|--obj|--shared] [input.s|-] [-o output.elf]\n";
         sys::write(1, u, litLen(u));
         return 0;
     }
@@ -5627,6 +5981,7 @@ s32 main(char** args) {
     bool useStdin = false;
     bool objMode = false;
     bool dynMode = false;
+    bool peMode = false;
     bool bad = false;
     s32 i = 1;
     while (i < argc) {
@@ -5634,6 +5989,27 @@ s32 main(char** args) {
             objMode = true;
         } else if (argEquals(args, i, "--shared")) {
             dynMode = true;
+        } else if (argEquals(args, i, "--elf")) {
+            /* 默认产物为可执行文件；--target windows 下是 PE32+ */
+        } else if (argEquals(args, i, "--target")) {
+            i = i + 1;
+            if (i >= argc) {
+                char[] u = "--target requires 'host' or 'windows'\n";
+                sys::write(2, u, litLen(u));
+                return 2;
+            }
+            if (argEquals(args, i, "windows")) {
+                peMode = true;
+            } else if (argEquals(args, i, "host")) {
+                peMode = false;
+            } else {
+                ABuf em = new ABuf(160);
+                em.putLit("unknown --target '");
+                em.putCStr(argCopy(args, i));
+                em.putLit("' (expected 'host' or 'windows')\n");
+                sys::write(2, em.d, em.n);
+                return 2;
+            }
         } else if (argEquals(args, i, "-o")) {
             i = i + 1;
             if (i >= argc) {
@@ -5661,13 +6037,18 @@ s32 main(char** args) {
         }
         i = i + 1;
     }
+    if (peMode && (objMode || dynMode)) {
+        char[] u = "error: --target windows: only --elf is supported (PE32+ executable; --obj/--shared are host modes)\n";
+        sys::write(2, u, litLen(u));
+        return 2;
+    }
     if (objMode && dynMode) {
         char[] u = "error: --shared and --obj are mutually exclusive\n";
         sys::write(2, u, litLen(u));
         return 1;
     }
     if (bad) {
-        char[] u = "usage: selfhost-elf [--obj|--shared] [input.s|-] [-o output.elf]\n";
+        char[] u = "usage: selfhost-elf [--target host|windows] [--elf|--obj|--shared] [input.s|-] [-o output.elf]\n";
         sys::write(2, u, litLen(u));
         return 2;
     }
@@ -5693,11 +6074,12 @@ s32 main(char** args) {
     s32 j = 0;
     while (j < k) { text[j] = raw[j]; j = j + 1; }
     text[k] = 0;
-    char[] expanded = replaceHlt(text);
+    char[] expanded = replaceHlt(text, peMode);
 
     Asm a = new Asm(expanded);
     a.objMode = objMode;
     a.dynMode = dynMode;
+    a.peMode = peMode;
     if (!a.runPasses()) {
         ABuf em = new ABuf(256);
         em.putLit("assemble failed: ");
@@ -5712,11 +6094,21 @@ s32 main(char** args) {
         return 1;
     }
     bool built = false;
-    if (objMode) { built = a.buildObj(); }
+    if (peMode) { built = a.buildPe(); }
+    else if (objMode) { built = a.buildObj(); }
     else if (dynMode) { built = a.buildDyn(); }
     else { built = a.buildElf(); }
     if (!built) {
-        sys::write(2, "assemble failed: ELF build failed\n");
+        if (a.errText != null) {
+            ABuf em = new ABuf(256);
+            em.putLit("assemble failed: ");
+            em.putCStr(a.errText);
+            em.put((char)10);
+            sys::write(2, em.d, em.n);
+        } else {
+            char[] u = "assemble failed: ELF build failed\n";
+            sys::write(2, u, litLen(u));
+        }
         return 1;
     }
     char[] elf = a.elfOut;
