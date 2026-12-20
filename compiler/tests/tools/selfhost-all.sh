@@ -53,7 +53,7 @@ list_gates() {
   echo "  check-refs    1241 / 1241   selfhost-check-diff.py --refs-json"
   echo "  check-refs-doc 1241 / 1241  selfhost-check-diff.py --refs-json --refs-doc-only"
   echo "  libmeta       44 / 44       selfhost-libmeta-diff.py"
-  echo "  codegen       80 / 80       selfhost-codegen-diff.py"
+  echo "  codegen       97 / 97       selfhost-codegen-diff.py"
   echo "  elf           473 / 473     selfhost-elf-diff.py --all-supported"
   echo "  pe            473 / 473     selfhost-pe-diff.py（正例 473、负例 1；需 gdb）"
   echo "  obj           73 / 73       selfhost-obj-diff.py"
@@ -344,7 +344,7 @@ run_gate check-werror 1241 0 python3 tests/tools/selfhost-check-diff.py --check 
 run_gate check-refs 1241 0 python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --refs-json
 run_gate check-refs-doc 1241 0 python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --refs-json --refs-doc-only
 run_gate libmeta 44 1 python3 tests/tools/selfhost-libmeta-diff.py --check --impl build/selfhost-libmeta
-run_gate codegen 80 0 python3 tests/tools/selfhost-codegen-diff.py --check --impl build/selfhost-codegen
+run_gate codegen 97 0 python3 tests/tools/selfhost-codegen-diff.py --check --impl build/selfhost-codegen
 run_gate elf 473 0 python3 tests/tools/selfhost-elf-diff.py --check --all-supported --impl build/selfhost-elf
 run_gate pe 473 1 python3 tests/tools/selfhost-pe-diff.py --check --impl build/selfhost-elf --jobs "$JOBS"
 run_gate obj 73 5 python3 tests/tools/selfhost-obj-diff.py --check --impl build/selfhost-elf
