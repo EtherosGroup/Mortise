@@ -17,9 +17,11 @@ import mortise.lang.system::*;
  *       .rela.<段>、.symtab/.strtab/.shstrtab、.mortise 元数据段
  *       --shared：ET_DYN 0 基虚拟地址、带地址的节符号与全局符号、.rela.dyn 合并重定位、
  *       .dynsym/.dynstr、.mortise 元数据段；无程序头，入口 0
+ *       -g 输入：.file/.loc → .debug_line（DWARF v4，64 位地址）、最小 .debug_info/.debug_abbrev；
+ *       ET_REL 另出 .rela.debug_line/.rela.debug_info，ET_EXEC/ET_DYN 地址直接写入
  * 对拍：tests/tools/selfhost-elf-diff.py（--elf）；tests/tools/selfhost-obj-diff.py（--obj）；
- *       tests/tools/selfhost-shared-diff.py（--shared）
- * 未覆盖：EVEX/AVX-512、PE、调试段（.loc）、--target 非宿主目标
+ *       tests/tools/selfhost-shared-diff.py（--shared）；tests/tools/selfhost-debug-diff.py（-g）
+ * 未覆盖：EVEX/AVX-512、PE、--target 非宿主目标
  */
 
 /* ---------- 字符与字符串 ---------- */
@@ -644,6 +646,50 @@ class ABuf {
     }
 }
 
+/* ---------- 调试行号 ---------- */
+
+class DbgLine {
+    public s32 sec;
+    public u64 off;
+    public s32 file;
+    public s32 line;
+    public s32 col;
+
+    public DbgLine() {
+        this.sec = 0;
+        this.off = 0;
+        this.file = 0;
+        this.line = 0;
+        this.col = 0;
+    }
+}
+
+class DbgFile {
+    public char[] name;
+
+    public DbgFile(char[] nm) {
+        this.name = dupCStr(nm);
+    }
+}
+
+class DbgSet {
+    public ABuf line;
+    public ABuf info;
+    public ABuf abbrev;
+    public ABuf relLine;
+    public ABuf relInfo;
+    public s32 ndbg;
+
+    public DbgSet() {
+        this.line = new ABuf(256);
+        this.info = new ABuf(128);
+        this.abbrev = new ABuf(64);
+        this.relLine = new ABuf(128);
+        this.relInfo = new ABuf(64);
+        this.ndbg = 0;
+    }
+}
+
 /* ---------- 段、符号、操作数 ---------- */
 
 class Section {
@@ -870,6 +916,11 @@ class Asm {
     public Reloc[] relocs;
     public s32 nrelocs;
     public s32 relocCap;
+    public DbgLine[] dlines;
+    public s32 ndlines;
+    public s32 dlineCap;
+    public DbgFile[] dbgFiles;
+    public s32 dbgNfiles;
 
     public Asm(char[] text) {
         this.src = text;
@@ -911,6 +962,13 @@ class Asm {
         this.relocCap = rc;
         this.relocs = new Reloc[rc];
         this.nrelocs = 0;
+        s32 dlc = 64;
+        this.dlines = new DbgLine[dlc];
+        this.ndlines = 0;
+        this.dlineCap = dlc;
+        s32 dfc = 65;
+        this.dbgFiles = new DbgFile[dfc];
+        this.dbgNfiles = 0;
         this.initBaseSections();
         this.initSseTables();
         this.initVexTables();
@@ -1083,6 +1141,19 @@ class Asm {
         }
         this.relocs = nr;
         this.relocCap = nc;
+    }
+
+    public void ensureDlineCap() {
+        if (this.ndlines < this.dlineCap) { return; }
+        s32 nc = this.dlineCap + this.dlineCap;
+        DbgLine[] nd = new DbgLine[nc];
+        s32 i = 0;
+        while (i < this.ndlines) {
+            nd[i] = this.dlines[i];
+            i = i + 1;
+        }
+        this.dlines = nd;
+        this.dlineCap = nc;
     }
 
     /* 登记 ET_REL/ET_DYN 重定位（第二遍）；本地符号改写为节符号加符号偏移 */
@@ -1724,9 +1795,40 @@ class Asm {
 
     public void handleDirective(char[] s, s32 nt, s32[] offs, s32[] lens) {
         char[] t0 = this.tokStr(s, offs, lens, 0);
-        if (eqC(t0, ".file")) { return; }
+        if (eqC(t0, ".file")) {
+            if (nt < 2) { return; }
+            s32 idx = (s32)parseDec(this.tokStr(s, offs, lens, 1));
+            s32 total = slen(s);
+            s32 first = findChar(s, 34, 0, total);
+            s32 last = -1;
+            s32 q = 0;
+            while (q < total) {
+                if (chAt(s, q) == 34) { last = q; }
+                q = q + 1;
+            }
+            if (first >= 0 && idx >= 1 && idx <= 64) {
+                s32 endq = last;
+                if (endq <= first) { endq = total; }
+                char[] nm = sliceCStr(s, first + 1, endq);
+                this.dbgFiles[idx - 1] = new DbgFile(nm);
+                if (idx > this.dbgNfiles) { this.dbgNfiles = idx; }
+            }
+            return;
+        }
         if (eqC(t0, ".loc")) {
-            this.failLit("debug directives unsupported");
+            if (nt < 3) { return; }
+            if (!this.real) {
+                this.ensureDlineCap();
+                DbgLine d = new DbgLine();
+                d.off = this.here();
+                d.sec = this.cur;
+                d.file = (s32)parseDec(this.tokStr(s, offs, lens, 1));
+                d.line = (s32)parseDec(this.tokStr(s, offs, lens, 2));
+                d.col = 0;
+                if (nt >= 4) { d.col = (s32)parseDec(this.tokStr(s, offs, lens, 3)); }
+                this.dlines[this.ndlines] = d;
+                this.ndlines = this.ndlines + 1;
+            }
             return;
         }
         if (eqC(t0, ".section")) {
@@ -4294,6 +4396,239 @@ s32 cap = 20;
         return true;
     }
 
+    /* ----- DWARF 调试段（.file/.loc 事件） ----- */
+
+    public void d8(ABuf& b, s32 v) { b.put((char)(v & 255)); }
+
+    public void d16(ABuf& b, s32 v) {
+        this.d8(b, v);
+        this.d8(b, v >> 8);
+    }
+
+    public void d32(ABuf& b, s32 v) {
+        this.d8(b, v);
+        this.d8(b, v >> 8);
+        this.d8(b, v >> 16);
+        this.d8(b, v >> 24);
+    }
+
+    public void d64(ABuf& b, u64 v) {
+        u64 x = v;
+        s32 i = 0;
+        while (i < 8) {
+            this.d8(b, (s32)(x & 255));
+            x = x >> 8;
+            i = i + 1;
+        }
+    }
+
+    public void duleb(ABuf& b, u64 v) {
+        u64 x = v;
+        while (x >= 128) {
+            this.d8(b, (s32)((x & 127) | 128));
+            x = x >> 7;
+        }
+        this.d8(b, (s32)x);
+    }
+
+    public void dsleb(ABuf& b, s64 v) {
+        bool more = true;
+        s64 x = v;
+        while (more) {
+            s32 c = (s32)(x & 127);
+            x = x >> 7;
+            if ((x == 0 && (c & 64) == 0) || (x == -1 && (c & 64) != 0)) { more = false; }
+            else { c = c | 128; }
+            this.d8(b, c);
+        }
+    }
+
+    public void addRela1(ABuf& b, u64 off, s64 addend) {
+        u64 info = ((u64)1 << 32) | (u64)1;
+        b.putU64(off, 8);
+        b.putU64(info, 8);
+        b.putU64((u64)addend, 8);
+    }
+
+    /* C 版行号事件按 offset 稳定排序；.loc 链表为头插，等偏移事件保持新者在前 */
+    public DbgSet buildDebug(u64 textBase, bool reloc) {
+        DbgSet set = new DbgSet();
+        s32 evn = this.ndlines;
+        if (evn < 1) { evn = 1; }
+        s32[] order = new s32[evn];
+        s32 nev = 0;
+        s32 i = this.ndlines - 1;
+        while (i >= 0) {
+            if (this.dlines[i].sec == 0) {
+                order[nev] = i;
+                nev = nev + 1;
+            }
+            i = i - 1;
+        }
+        s32 j = 1;
+        while (j < nev) {
+            s32 x = order[j];
+            s32 p = j;
+            while (p > 0 && this.dlines[order[p - 1]].off > this.dlines[x].off) {
+                order[p] = order[p - 1];
+                p = p - 1;
+            }
+            order[p] = x;
+            j = j + 1;
+        }
+
+        ABuf& line = set.line;
+        s32 unitStart = line.n;
+        this.d32(line, 0);
+        this.d16(line, 4);
+        s32 hdrLenAt = line.n;
+        this.d32(line, 0);
+        this.d8(line, 1);
+        this.d8(line, 1);
+        this.d8(line, 1);
+        this.d8(line, 0xfb);
+        this.d8(line, 14);
+        this.d8(line, 13);
+        this.d8(line, 0);
+        this.d8(line, 1);
+        this.d8(line, 1);
+        this.d8(line, 1);
+        this.d8(line, 1);
+        this.d8(line, 0);
+        this.d8(line, 0);
+        this.d8(line, 0);
+        this.d8(line, 1);
+        this.d8(line, 0);
+        this.d8(line, 0);
+        this.d8(line, 1);
+        this.d8(line, 0);
+        s32 fi = 1;
+        while (fi <= this.dbgNfiles) {
+            if (this.dbgFiles[fi - 1] == null) { line.putLit("<unknown>"); }
+            else { line.putCStr(this.dbgFiles[fi - 1].name); }
+            line.put((char)0);
+            this.duleb(line, 0);
+            this.duleb(line, 0);
+            this.duleb(line, 0);
+            fi = fi + 1;
+        }
+        this.d8(line, 0);
+        line.set32(hdrLenAt, line.n - (hdrLenAt + 4));
+
+        u64 addr = 0;
+        u64 fileNo = 1;
+        u64 lnum = 1;
+        u64 col = 0;
+        s32 rcap = nev;
+        if (rcap < 1) { rcap = 1; }
+        u64[] relOff = new u64[rcap];
+        u64[] relAdd = new u64[rcap];
+        s32 nrel = 0;
+        s32 ei = 0;
+        while (ei < nev) {
+            DbgLine& d = this.dlines[order[ei]];
+            u64 a = textBase + d.off;
+            if (a != 0 || addr != 0) {
+                this.d8(line, 0);
+                this.duleb(line, 9);
+                this.d8(line, 0x02);
+                if (reloc) {
+                    relOff[nrel] = (u64)line.n;
+                    relAdd[nrel] = d.off;
+                    nrel = nrel + 1;
+                    this.d64(line, 0);
+                } else {
+                    this.d64(line, a);
+                }
+                addr = a;
+            }
+            if (d.line > 0 && (u64)d.line != lnum) {
+                this.d8(line, 3);
+                this.dsleb(line, (s64)d.line - (s64)lnum);
+                lnum = (u64)d.line;
+            }
+            if (d.file > 0 && (u64)d.file != fileNo) {
+                this.d8(line, 4);
+                this.duleb(line, (u64)d.file);
+                fileNo = (u64)d.file;
+            }
+            if (d.col > 0 && (u64)d.col != col) {
+                this.d8(line, 5);
+                this.duleb(line, (u64)d.col);
+                col = (u64)d.col;
+            }
+            this.d8(line, 1);
+            ei = ei + 1;
+        }
+        this.d8(line, 0);
+        this.duleb(line, 1);
+        this.d8(line, 1);
+        line.set32(unitStart, line.n - (unitStart + 4));
+        if (reloc) {
+            ABuf& rl = set.relLine;
+            s32 rk = nrel - 1;
+            while (rk >= 0) {
+                this.addRela1(rl, relOff[rk], (s64)relAdd[rk]);
+                rk = rk - 1;
+            }
+        }
+
+        ABuf& ab = set.abbrev;
+        this.duleb(ab, 1);
+        this.duleb(ab, 0x11);
+        this.duleb(ab, 0);
+        this.duleb(ab, 0x03);
+        this.duleb(ab, 0x08);
+        this.duleb(ab, 0x1b);
+        this.duleb(ab, 0x08);
+        this.duleb(ab, 0x25);
+        this.duleb(ab, 0x08);
+        this.duleb(ab, 0x11);
+        this.duleb(ab, 0x01);
+        this.duleb(ab, 0x12);
+        this.duleb(ab, 0x01);
+        this.duleb(ab, 0x10);
+        this.duleb(ab, 0x17);
+        this.duleb(ab, 0);
+        this.duleb(ab, 0);
+        this.duleb(ab, 0);
+
+        ABuf& info = set.info;
+        s32 iu = info.n;
+        this.d32(info, 0);
+        this.d16(info, 4);
+        this.d32(info, 0);
+        this.d8(info, 8);
+        this.duleb(info, 1);
+        char[] nm = "<unit>";
+        if (this.dbgNfiles > 0 && this.dbgFiles[0] != null) { nm = this.dbgFiles[0].name; }
+        info.putCStr(nm);
+        info.put((char)0);
+        info.put((char)0);
+        info.putLit("mortisec");
+        info.put((char)0);
+        if (reloc) {
+            s32 lowOff = info.n;
+            this.d64(info, 0);
+            s32 highOff = info.n;
+            this.d64(info, 0);
+            u64 infoType = ((u64)1 << 32) | (u64)1;
+            set.relInfo.putU64((u64)highOff, 8);
+            set.relInfo.putU64(infoType, 8);
+            set.relInfo.putU64((u64)this.secs[0].dat.n, 8);
+            set.relInfo.putU64((u64)lowOff, 8);
+            set.relInfo.putU64(infoType, 8);
+            set.relInfo.putU64(0, 8);
+        } else {
+            this.d64(info, textBase);
+            this.d64(info, textBase + (u64)this.secs[0].dat.n);
+        }
+        this.d32(info, 0);
+        info.set32(iu, info.n - (iu + 4));
+        set.ndbg = 3;
+        return set;
+    }
+
     /* ----- ELF 写入 ----- */
 
     public void e8(char[] b, s32 at, s32 v) {
@@ -4359,6 +4694,13 @@ s32 cap = 20;
             i = i + 1;
         }
 
+        DbgSet ds = new DbgSet();
+        s32 nd = 0;
+        if (this.ndlines > 0) {
+            ds = this.buildDebug(this.secs[0].base, false);
+            if (ds.ndbg > 0) { nd = 3; }
+        }
+
         ABuf strtab = new ABuf(1024);
         ABuf shstr = new ABuf(256);
         ABuf symtab = new ABuf(2048);
@@ -4381,6 +4723,18 @@ s32 cap = 20;
         s32 shNameShstr = shstr.n;
         shstr.putLit(".shstrtab");
         shstr.put((char)0);
+        s32[] shNameDbg = new s32[3];
+        if (nd > 0) {
+            shNameDbg[0] = shstr.n;
+            shstr.putLit(".debug_line");
+            shstr.put((char)0);
+            shNameDbg[1] = shstr.n;
+            shstr.putLit(".debug_info");
+            shstr.put((char)0);
+            shNameDbg[2] = shstr.n;
+            shstr.putLit(".debug_abbrev");
+            shstr.put((char)0);
+        }
 
         /* 符号表：局部在前、全局在后；遍历序为链表头插的逆序 */
         strtab.put((char)0);
@@ -4443,11 +4797,16 @@ s32 cap = 20;
         if (symtabOff < 4096) { symtabOff = 4096; }
         s32 strtabOff = symtabOff + symtab.n;
         s32 shstrOff = strtabOff + strtab.n;
-        s32 shoff = shstrOff + shstr.n;
+        s32 dbgOff = shstrOff + shstr.n;
+        s32 dbgLineOff = dbgOff;
+        s32 dbgInfoOff = dbgLineOff + ds.line.n;
+        s32 dbgAbbrevOff = dbgInfoOff + ds.info.n;
+        s32 shoff = dbgAbbrevOff + ds.abbrev.n;
         s32 symtabIdx = 1 + ncontent;
         s32 strtabIdx = symtabIdx + 1;
         s32 shstrIdx = symtabIdx + 2;
-        s32 nsecTotal = shstrIdx + 1;
+        s32 dbgIdx = shstrIdx + 1;
+        s32 nsecTotal = dbgIdx + nd;
         s32 fileLen = shoff + nsecTotal * 64;
         char[] elf = new char[fileLen];
         s32 z = 0;
@@ -4535,6 +4894,11 @@ s32 cap = 20;
         this.ecopy(elf, symtabOff, symtab.d, symtab.n);
         this.ecopy(elf, strtabOff, strtab.d, strtab.n);
         this.ecopy(elf, shstrOff, shstr.d, shstr.n);
+        if (nd > 0) {
+            this.ecopy(elf, dbgLineOff, ds.line.d, ds.line.n);
+            this.ecopy(elf, dbgInfoOff, ds.info.d, ds.info.n);
+            this.ecopy(elf, dbgAbbrevOff, ds.abbrev.d, ds.abbrev.n);
+        }
 
         /* 节头表 */
         k = 0;
@@ -4553,6 +4917,14 @@ s32 cap = 20;
                        (u64)strtab.n, 0, 0, 1, 0);
         this.writeShdr(elf, shoff + (3 + ncontent) * 64, shNameShstr, 3, 0, 0, (u64)shstrOff,
                        (u64)shstr.n, 0, 0, 1, 0);
+        if (nd > 0) {
+            this.writeShdr(elf, shoff + dbgIdx * 64, shNameDbg[0], 1, 0, 0, (u64)dbgLineOff,
+                           (u64)ds.line.n, 0, 0, 1, 0);
+            this.writeShdr(elf, shoff + (dbgIdx + 1) * 64, shNameDbg[1], 1, 0, 0, (u64)dbgInfoOff,
+                           (u64)ds.info.n, 0, 0, 1, 0);
+            this.writeShdr(elf, shoff + (dbgIdx + 2) * 64, shNameDbg[2], 1, 0, 0, (u64)dbgAbbrevOff,
+                           (u64)ds.abbrev.n, 0, 0, 1, 0);
+        }
 
         this.elfOut = elf;
         return true;
@@ -4577,6 +4949,13 @@ s32 cap = 20;
             secVaddr[i] = va;
             va = va + (u64)this.secs[i].dat.n;
             i = i + 1;
+        }
+
+        DbgSet ds = new DbgSet();
+        s32 nd = 0;
+        if (this.ndlines > 0) {
+            ds = this.buildDebug(secVaddr[0], false);
+            if (ds.ndbg > 0) { nd = 3; }
         }
 
         i = 0;
@@ -4692,7 +5071,7 @@ s32 cap = 20;
             sI = sI + 1;
         }
 
-        /* 文件布局：头、节内容、.rela.dyn、符号表、字符串表、节名表、节头表 */
+        /* 文件布局：头、节内容、.rela.dyn、调试段、符号表、字符串表、节名表、节头表 */
         s32 off = 64;
         s32[] secOff = new s32[64];
         i = 0;
@@ -4711,6 +5090,20 @@ s32 cap = 20;
             off = (s32)alignUp((u64)off, 8);
             relaOff = off;
             off = off + reladyn.n;
+        }
+        s32 dbgLineOff = 0;
+        s32 dbgInfoOff = 0;
+        s32 dbgAbbrevOff = 0;
+        s32 ndbgExtra = 0;
+        if (nd > 0) {
+            ndbgExtra = 3;
+            off = (s32)alignUp((u64)off, 8);
+            dbgLineOff = off;
+            off = off + ds.line.n;
+            dbgInfoOff = off;
+            off = off + ds.info.n;
+            dbgAbbrevOff = off;
+            off = off + ds.abbrev.n;
         }
         off = (s32)alignUp((u64)off, 8);
         s32 symtabOff = off;
@@ -4731,6 +5124,18 @@ s32 cap = 20;
         s32 shNameRela = shstr.n;
         shstr.putLit(".rela.dyn");
         shstr.put((char)0);
+        s32[] shNameDbg = new s32[3];
+        if (nd > 0) {
+            shNameDbg[0] = shstr.n;
+            shstr.putLit(".debug_line");
+            shstr.put((char)0);
+            shNameDbg[1] = shstr.n;
+            shstr.putLit(".debug_info");
+            shstr.put((char)0);
+            shNameDbg[2] = shstr.n;
+            shstr.putLit(".debug_abbrev");
+            shstr.put((char)0);
+        }
         s32 shNameSymtab = shstr.n;
         shstr.putLit(".dynsym");
         shstr.put((char)0);
@@ -4745,7 +5150,8 @@ s32 cap = 20;
         s32 shstrOff = off;
         off = off + shstr.n;
         s32 shoff = (s32)alignUp((u64)off, 8);
-        s32 symtabIdx = 1 + this.nsec + nrelaOut;
+        s32 dbgIdx = 1 + this.nsec + nrelaOut;
+        s32 symtabIdx = dbgIdx + ndbgExtra;
         s32 strtabIdx = symtabIdx + 1;
         s32 shstrIdx = symtabIdx + 2;
         s32 nsecTotal = shstrIdx + 1;
@@ -4787,6 +5193,11 @@ s32 cap = 20;
             i = i + 1;
         }
         if (nrelaOut != 0) { this.ecopy(elf, relaOff, reladyn.d, reladyn.n); }
+        if (nd > 0) {
+            this.ecopy(elf, dbgLineOff, ds.line.d, ds.line.n);
+            this.ecopy(elf, dbgInfoOff, ds.info.d, ds.info.n);
+            this.ecopy(elf, dbgAbbrevOff, ds.abbrev.d, ds.abbrev.n);
+        }
         this.ecopy(elf, symtabOff, symtab.d, symtab.n);
         this.ecopy(elf, strtabOff, strtab.d, strtab.n);
         this.ecopy(elf, shstrOff, shstr.d, shstr.n);
@@ -4804,6 +5215,14 @@ s32 cap = 20;
         if (nrelaOut != 0) {
             this.writeShdr(elf, shoff + (1 + this.nsec) * 64, shNameRela, 4, 0, 0,
                            (u64)relaOff, (u64)reladyn.n, symtabIdx, 0, 8, 24);
+        }
+        if (nd > 0) {
+            this.writeShdr(elf, shoff + dbgIdx * 64, shNameDbg[0], 1, 0, 0, (u64)dbgLineOff,
+                           (u64)ds.line.n, 0, 0, 1, 0);
+            this.writeShdr(elf, shoff + (dbgIdx + 1) * 64, shNameDbg[1], 1, 0, 0, (u64)dbgInfoOff,
+                           (u64)ds.info.n, 0, 0, 1, 0);
+            this.writeShdr(elf, shoff + (dbgIdx + 2) * 64, shNameDbg[2], 1, 0, 0, (u64)dbgAbbrevOff,
+                           (u64)ds.abbrev.n, 0, 0, 1, 0);
         }
         this.writeShdr(elf, shoff + symtabIdx * 64, shNameSymtab, 11, 0, 0, (u64)symtabOff,
                        (u64)symtab.n, strtabIdx, firstGlobal, 8, 24);
@@ -4936,7 +5355,14 @@ s32 cap = 20;
             rb.putU64((u64)r.addend, 8);
         }
 
-        /* 文件布局：头、节内容、重定位节、符号表、字符串表、节名表、节头表 */
+        DbgSet ds = new DbgSet();
+        s32 nd = 0;
+        if (this.ndlines > 0) {
+            ds = this.buildDebug(0, true);
+            if (ds.ndbg > 0) { nd = 3; }
+        }
+
+        /* 文件布局：头、节内容、重定位节、调试段、符号表、字符串表、节名表、节头表 */
         s32 off = 64;
         s32[] secOff = new s32[64];
         i = 0;
@@ -4966,6 +5392,27 @@ s32 cap = 20;
             off = off + rela[i].n;
             i = i + 1;
         }
+        s32 dbgLineOff = 0;
+        s32 dbgInfoOff = 0;
+        s32 dbgAbbrevOff = 0;
+        s32 dbgRlOff = 0;
+        s32 dbgRiOff = 0;
+        s32 ndbgExtra = 0;
+        if (nd > 0) {
+            ndbgExtra = 5;
+            off = (s32)alignUp((u64)off, 8);
+            dbgLineOff = off;
+            off = off + ds.line.n;
+            dbgInfoOff = off;
+            off = off + ds.info.n;
+            dbgAbbrevOff = off;
+            off = off + ds.abbrev.n;
+            off = (s32)alignUp((u64)off, 8);
+            dbgRlOff = off;
+            off = off + ds.relLine.n;
+            dbgRiOff = off;
+            off = off + ds.relInfo.n;
+        }
         off = (s32)alignUp((u64)off, 8);
         s32 symtabOff = off;
         off = off + symtab.n;
@@ -4990,6 +5437,24 @@ s32 cap = 20;
             shstr.put((char)0);
             k = k + 1;
         }
+        s32[] shNameDbg = new s32[5];
+        if (nd > 0) {
+            shNameDbg[0] = shstr.n;
+            shstr.putLit(".debug_line");
+            shstr.put((char)0);
+            shNameDbg[1] = shstr.n;
+            shstr.putLit(".debug_info");
+            shstr.put((char)0);
+            shNameDbg[2] = shstr.n;
+            shstr.putLit(".debug_abbrev");
+            shstr.put((char)0);
+            shNameDbg[3] = shstr.n;
+            shstr.putLit(".rela.debug_line");
+            shstr.put((char)0);
+            shNameDbg[4] = shstr.n;
+            shstr.putLit(".rela.debug_info");
+            shstr.put((char)0);
+        }
         s32 shNameSymtab = shstr.n;
         shstr.putLit(".symtab");
         shstr.put((char)0);
@@ -5004,7 +5469,8 @@ s32 cap = 20;
         s32 shstrOff = off;
         off = off + shstr.n;
         s32 shoff = (s32)alignUp((u64)off, 8);
-        s32 symtabIdx = 1 + this.nsec + nrelaSec;
+        s32 dbgIdx = 1 + this.nsec + nrelaSec;
+        s32 symtabIdx = dbgIdx + ndbgExtra;
         s32 strtabIdx = symtabIdx + 1;
         s32 shstrIdx = symtabIdx + 2;
         s32 nsecTotal = shstrIdx + 1;
@@ -5051,6 +5517,13 @@ s32 cap = 20;
             if (rela[i].n != 0) { this.ecopy(elf, relaOff[i], rela[i].d, rela[i].n); }
             k = k + 1;
         }
+        if (nd > 0) {
+            this.ecopy(elf, dbgLineOff, ds.line.d, ds.line.n);
+            this.ecopy(elf, dbgInfoOff, ds.info.d, ds.info.n);
+            this.ecopy(elf, dbgAbbrevOff, ds.abbrev.d, ds.abbrev.n);
+            this.ecopy(elf, dbgRlOff, ds.relLine.d, ds.relLine.n);
+            this.ecopy(elf, dbgRiOff, ds.relInfo.d, ds.relInfo.n);
+        }
         this.ecopy(elf, symtabOff, symtab.d, symtab.n);
         this.ecopy(elf, strtabOff, strtab.d, strtab.n);
         this.ecopy(elf, shstrOff, shstr.d, shstr.n);
@@ -5071,6 +5544,18 @@ s32 cap = 20;
             this.writeShdr(elf, shoff + (1 + this.nsec + k) * 64, shNameRela[k], 4, 0, 0,
                            (u64)relaOff[i], (u64)rela[i].n, symtabIdx, 1 + i, 8, 24);
             k = k + 1;
+        }
+        if (nd > 0) {
+            this.writeShdr(elf, shoff + dbgIdx * 64, shNameDbg[0], 1, 0, 0, (u64)dbgLineOff,
+                           (u64)ds.line.n, 0, 0, 1, 0);
+            this.writeShdr(elf, shoff + (dbgIdx + 1) * 64, shNameDbg[1], 1, 0, 0, (u64)dbgInfoOff,
+                           (u64)ds.info.n, 0, 0, 1, 0);
+            this.writeShdr(elf, shoff + (dbgIdx + 2) * 64, shNameDbg[2], 1, 0, 0, (u64)dbgAbbrevOff,
+                           (u64)ds.abbrev.n, 0, 0, 1, 0);
+            this.writeShdr(elf, shoff + (dbgIdx + 3) * 64, shNameDbg[3], 4, 0, 0, (u64)dbgRlOff,
+                           (u64)ds.relLine.n, symtabIdx, dbgIdx, 8, 24);
+            this.writeShdr(elf, shoff + (dbgIdx + 4) * 64, shNameDbg[4], 4, 0, 0, (u64)dbgRiOff,
+                           (u64)ds.relInfo.n, symtabIdx, dbgIdx + 1, 8, 24);
         }
         this.writeShdr(elf, shoff + symtabIdx * 64, shNameSymtab, 2, 0, 0, (u64)symtabOff,
                        (u64)symtab.n, strtabIdx, firstGlobal, 8, 24);
