@@ -51,7 +51,7 @@ list_gates() {
   echo "  check-refs    1241 / 1241   selfhost-check-diff.py --refs-json"
   echo "  check-refs-doc 1241 / 1241  selfhost-check-diff.py --refs-json --refs-doc-only"
   echo "  libmeta       44 / 44       selfhost-libmeta-diff.py"
-  echo "  codegen       71 / 71       selfhost-codegen-diff.py"
+  echo "  codegen       80 / 80       selfhost-codegen-diff.py"
   echo "  elf           473 / 473     selfhost-elf-diff.py --all-supported"
   echo "  obj           73 / 73       selfhost-obj-diff.py"
   echo "  shared        42 / 42       selfhost-shared-diff.py --corpus lib,libmeta"
@@ -330,7 +330,7 @@ run_gate check-werror 1241 0 python3 tests/tools/selfhost-check-diff.py --check 
 run_gate check-refs 1241 0 python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --refs-json
 run_gate check-refs-doc 1241 0 python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --refs-json --refs-doc-only
 run_gate libmeta 44 1 python3 tests/tools/selfhost-libmeta-diff.py --check --impl build/selfhost-libmeta
-run_gate codegen 71 0 python3 tests/tools/selfhost-codegen-diff.py --check --impl build/selfhost-codegen
+run_gate codegen 80 0 python3 tests/tools/selfhost-codegen-diff.py --check --impl build/selfhost-codegen
 run_gate elf 473 0 python3 tests/tools/selfhost-elf-diff.py --check --all-supported --impl build/selfhost-elf
 run_gate obj 73 5 python3 tests/tools/selfhost-obj-diff.py --check --impl build/selfhost-elf
 run_gate shared 42 0 python3 tests/tools/selfhost-shared-diff.py --check --corpus lib,libmeta --jobs "$JOBS" --impl build/selfhost-elf
