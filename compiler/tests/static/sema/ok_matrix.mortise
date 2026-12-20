@@ -1,0 +1,42 @@
+package t;
+
+global s32 g = 10;
+
+s32 top(s32 x) { return x + 1; }
+
+class C {
+    private s32 x;
+    public C(s32 x) { this.x = x; }
+    private s32 priv() { return this.x; }
+    private static s32 hidden() { return 2; }
+    public static s32 add(s32 a) { return a; }
+    public static s32 add(s32 a, s32 b) { return a + b; }
+    public static s32 run(s32 v) {
+        C c = new C(v);
+        s32 r = c.priv() + c.x;
+        r = r + C.hidden() + C.add(1) + C.add(2, 3) + top(4) + g;
+        return r;
+    }
+    public static s32 via_instance(s32 v) {
+        C c = new C(v);
+        return c.priv();
+    }
+}
+
+copy class K {
+    public s32 v;
+    public K(s32 v) { this.v = v; }
+    public static s32 twice(s32 x) { return x * 2; }
+}
+
+abstract class A {
+    public static s32 val() { return 4; }
+}
+
+s32 main() {
+    if (C.run(2) != 2 + 2 + 2 + 1 + 5 + 4 + 10) return 1;
+    if (C.via_instance(3) != 3) return 2;
+    if (K.twice(5) != 10) return 3;
+    if (A.val() != 4) return 4;
+    return 0;
+}

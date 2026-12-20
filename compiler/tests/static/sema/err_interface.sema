@@ -1,0 +1,2 @@
+sema error: line 2 col 14: static methods are not supported in interface 'I' yet (only class, copy class and abstract class methods)
+semantic check failed: 1 error(s)

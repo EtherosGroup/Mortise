@@ -1,0 +1,3 @@
+package t;
+interface I { static s32 f(); }
+s32 main() { return 0; }

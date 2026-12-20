@@ -1,0 +1,24 @@
+package t;
+
+class F {
+    public s32 static;
+    public F() { this.static = 5; }
+    public s32 get() { return this.static; }
+}
+
+class M {
+    public s32 static() { return 3; }
+}
+
+s32 static(s32 x) { return x + 1; }
+
+s32 local_static_value() {
+    s32 static = 2;
+    return static;
+}
+
+s32 main() {
+    F f = new F();
+    M m = new M();
+    return f.get() + m.static() + static(local_static_value());
+}

@@ -1,0 +1,76 @@
+package t;
+
+global s32 g = 100;
+
+s32 top(s32 x) { return x + 7; }
+
+class C {
+    private s32 x;
+    public C(s32 x) { this.x = x; }
+    public s32 get() { return this.x; }
+    private s32 priv() { return this.x + 1; }
+    private static s32 hidden() { return 2; }
+    public static s32 add(s32 a, s32 b) { return a + b; }
+    public static s32 add(s32 a) { return a * 2; }
+    public static s32 seven(s32 a, s32 b, s32 c, s32 d, s32 e, s32 f, s32 g) {
+        return a + b + c + d + e + f + g;
+    }
+    public static s32 helper(s32 x) { return C.add(x, C.hidden()); }
+    public static s32 mix(s32 x) { return top(x) + g + C.helper(x); }
+    public static s32 via_instance(s32 x) {
+        C c = new C(x);
+        return c.get() + c.priv() + c.x;
+    }
+    public static s32 fact(s32 n) {
+        if (n <= 1) return 1;
+        return n * C.fact(n - 1);
+    }
+    public static C make(s32 x) { return new C(x); }
+    public static f64 avg(f64 a, f64 b) { return (a + b) / 2.0; }
+    public static s32 sum(s32... xs) {
+        s32 t = 0;
+        foreach (s32 v in xs) { t = t + v; }
+        return t;
+    }
+    public s32 inst_calls_static(s32 x) { return C.add(x, 1); }
+}
+
+copy class K {
+    public s32 v;
+    public K(s32 v) { this.v = v; }
+    public static s32 twice(s32 x) { return x * 2; }
+}
+
+abstract class A {
+    public static s32 val() { return 11; }
+}
+
+class D {
+    public s32 m() { return 7; }
+}
+
+s32 shadow_call() {
+    D C = new D();
+    return C.m();
+}
+
+s32 main() {
+    if (C.add(3, 4) != 7) return 1;
+    if (C.add(9) != 18) return 2;
+    if (C.seven(1, 2, 3, 4, 5, 6, 7) != 28) return 3;
+    if (C.helper(10) != 12) return 4;
+    if (C.mix(3) != 10 + 100 + 5) return 5;
+    if (C.via_instance(9) != 9 + 10 + 9) return 6;
+    if (C.fact(5) != 120) return 7;
+    C o = C.make(22);
+    if (o.get() != 22) return 8;
+    if (K.twice(6) != 12) return 9;
+    if (A.val() != 11) return 10;
+    if (C::add(11, 22) != 33) return 11;
+    if (C.avg(1.0, 4.0) != 2.5) return 12;
+    if (C.sum(1, 2, 3, 4) != 10) return 13;
+    if (C.sum() != 0) return 14;
+    if (o.inst_calls_static(4) != 5) return 15;
+    if (shadow_call() != 7) return 16;
+    return 0;
+}

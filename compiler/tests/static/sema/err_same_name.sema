@@ -1,0 +1,2 @@
+sema error: line 4 col 4: duplicate member name 'f' in class 'C': a static method and an instance method cannot share a name (even with different parameter types)
+semantic check failed: 1 error(s)

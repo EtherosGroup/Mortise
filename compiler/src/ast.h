@@ -149,6 +149,7 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     struct mc_node base;
     enum mc_access access;
     int is_final, is_abstract;
+    int is_static;                        /* 静态方法：无 this、不占虚表槽、不继承（smth 行） */
     int is_export;                        /* 顶层 export：符号名 = 简单名，ELF 全局可见 */
     int is_extern;                        /* 顶层 extern：无函数体的外部声明 */
     int attr_align;                       /* #align(n)：字段对齐（0 = 无） */
@@ -197,6 +198,7 @@ struct mc_override {          /* override <iface>::<method> <ret> <name>(params)
     char *iface_ns;           /* `override ns::Iface::m` 的命名空间限定段（无则 NULL） */
     char *iface_method;       /* 接口方法名 */
     struct mc_generics *iface_generics;  /* `override I<s32>::m` 的类型实参（无则 NULL） */
+    int is_static;                       /* 源码写了 `static override`（非法，sema 报错后忽略） */
     struct mc_type *type;     /* 返回值 */
     char *name;               /* 实现函数名 */
     struct mc_node *params;

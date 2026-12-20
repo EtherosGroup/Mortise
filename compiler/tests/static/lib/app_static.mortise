@@ -1,0 +1,15 @@
+package demo.app;
+import demo.stat.statlib::*;
+
+s32 main() {
+    C c = new C(30);
+    if (c.value() != 30) return 1;
+    if (C.add(3, 4) != 7) return 2;
+    if (C.add(5) != 10) return 3;
+    if (C.twice(8) != 16) return 4;
+    if (C.avg(2.0, 6.0) != 4.0) return 5;
+    if (C.sum(1, 2, 3, 4) != 10) return 6;
+    if (C.or_bits(40, 2) != 42) return 7;
+    if (C.call_private() != 99) return 8;
+    return 0;
+}

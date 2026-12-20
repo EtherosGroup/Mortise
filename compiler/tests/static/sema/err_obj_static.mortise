@@ -1,0 +1,8 @@
+package t;
+class C {
+    public static s32 m() { return 1; }
+}
+s32 main() {
+    C c = new C();
+    return c.m();
+}

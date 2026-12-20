@@ -1,0 +1,21 @@
+package demo.stat;
+library namespace statlib;
+
+public class C {
+    self s32 base;
+    public C(s32 b) { this.base = b; }
+    public s32 value() { return this.base; }
+    public static s32 add(s32 a, s32 b) { return a + b; }
+    public static s32 add(s32 a) { return a * 2; }
+    public static s64 twice(s32 x) { return (s64)x * 2; }
+    public static f64 avg(f64 a, f64 b) { return (a + b) / 2.0; }
+    public static s32 sum(s32... xs) {
+        s32 t = 0;
+        foreach (s32 v in xs) { t = t + v; }
+        return t;
+    }
+    #asm public static u64 or_bits(u64 a, u64 b) { mov rax, rdi; or rax, rsi; ret }
+    private static s32 secret() { return 99; }
+    self static s32 file_only() { return 98; }
+    public static s32 call_private() { return C.secret() + 0; }
+}

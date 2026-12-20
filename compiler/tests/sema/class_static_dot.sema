@@ -1,2 +1,2 @@
-sema error: line 3 col 20: 'C' is a class, not a value; class static members are not supported (call 'v' on an instance, or define a top-level function)
+sema error: line 3 col 20: 'C.v' — 'C' is a class, not a value; 'v' is an instance member of class 'C' — access it through an instance
 semantic check failed: 1 error(s)

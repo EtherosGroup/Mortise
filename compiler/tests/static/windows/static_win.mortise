@@ -1,0 +1,7 @@
+package t;
+
+class W {
+    public static s32 add(s32 a, s32 b) { return a + b; }
+}
+
+s32 main() { return W.add(20, 22); }

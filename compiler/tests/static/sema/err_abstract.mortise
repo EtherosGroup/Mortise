@@ -1,0 +1,3 @@
+package t;
+abstract class C { public static abstract s32 f(); }
+s32 main() { return 0; }

@@ -1,0 +1,6 @@
+package demo.gc;
+namespace glib;
+
+public class K {
+    public static s32 f() { return 42; }
+}

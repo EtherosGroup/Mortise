@@ -1,0 +1,2 @@
+sema error: line 5 col 20: class 'C' has no static method 'm'; 'm' is an instance method — call it on an instance (e.g. 'obj.m(...)')
+semantic check failed: 1 error(s)

@@ -1,0 +1,10 @@
+package t;
+
+class Asm {
+    public #asm static s32 add(s32 a, s32 b) { mov eax, edi; add eax, esi; ret }
+    #asm static public s32 sub(s32 a, s32 b) { mov eax, edi; sub eax, esi; ret }
+    static #asm s32 mul(s32 a, s32 b) { mov eax, edi; imul eax, esi; ret }
+    static public s32 neg(s32 a) { return -a; }
+}
+
+s32 main() { return Asm.add(1, 2) + Asm.sub(3, 1) + Asm.mul(2, 3) + Asm.neg(4); }

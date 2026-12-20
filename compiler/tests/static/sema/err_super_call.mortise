@@ -1,0 +1,6 @@
+package t;
+class B { public B() { } }
+class C extends B {
+    public static void f() { super(); }
+}
+s32 main() { return 0; }

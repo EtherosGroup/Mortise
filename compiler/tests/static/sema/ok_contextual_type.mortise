@@ -1,0 +1,18 @@
+package t;
+
+class static {
+    public s32 v;
+    public static() { this.v = 1; }
+    public s32 f() { return this.v; }
+}
+
+class Holder {
+    static field;
+    public Holder() { this.field = new static(); }
+}
+
+s32 main() {
+    static local = new static();
+    Holder h = new Holder();
+    return local.f() + h.field.f();
+}

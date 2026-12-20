@@ -78,7 +78,7 @@ make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
 make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价）
 ```
 
-`make test` 当前 2634 PASS / 52 SKIP / 0 FAIL
+`make test` 当前 2690 PASS / 52 SKIP / 0 FAIL
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
 | target | 内容 |
@@ -92,6 +92,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-globals` | 全局数据 / `readonly` / 指针整数互转 / ABI 5 元数据（规范 §20–§23，`tests/tools/check-globals.py`）：标量读写与常量初值、`.data` / `.bss` / `.rodata` 段、字符串全局长度、数组长度头与 `arrLen`、`copy class` 零初始化、`final` / `readonly` 写入诊断、可变→只读传参、整数↔指针转换、`export` 数据经 C / 汇编链接运行、`extern` 数据与数组约定、`var` / `exp` / `ext` 行、ABI 5 拒绝 ABI 2 旧库、`--lib` 导入全局、`--gc` 保留 `export` 全局 |
 | `test-attrs` | 编译器属性 `#align` / `#section`（规范 §24，`tests/tools/check-attrs.py`）：字段填充与 `fld` 偏移、类对齐 `calign` / 类大小、全局对齐与 `var` align、`--emit` 自定义节文本、`--obj` 节头 / 符号节 / 元数据、`--elf` / `--shared` 自定义节、readonly 节 flags、GNU as 路径、`--gc`、属性与修饰符顺序组合、非法参数与不允许对象诊断 |
 | `test-volatile` | `volatile` 类型限定（规范 §22，`tests/tools/check-volatile.py`）：易失全局 / 数组 / 指针 / 字段 / 局部读写计数与优化跳过、普通函数优化对照、ICF 跳过、`--lib` ABI 5 `volatile:` 限定导入、`--gc`、`--target windows` |
+| `test-static` | 类内部静态方法（规范 §7.14 / §15.4.4，`tests/tools/check-static.py`、`tests/static/`，56 断言）：`static` 上下文关键字与回退（类型名 / 字段名 / 方法名 / 函数名 / 变量名）、允许 / 拒绝矩阵（interface / enum / 字段 / 构造器 / 析构器 / 转换 / 迭代 / override / final / abstract / 泛型类 / 泛型静态方法 / 静态与实例同名 / `#section`）、`this` / `super` / 裸实例成员 / 裸静态调用诊断、`C.m()` / `ns::C.m()` / `ns.C.m()` / `C::m()` / `ns::C::m()` 与继承提示、`obj.m()` 静态提示、`C.v` / `C.m` 作值提示；运行期（无实例、重载、f64、7 参数溢出、变参、静态调静态 / 顶层 / global、同类私有实例成员经对象、递归、拥有类返回、`#asm` 静态三种修饰符顺序、类型名遮蔽）、`--emit+gcc` 与 `--elf` 两路径；`--obj` / `--shared` 的 `smth` 行与 ABI 5、`nm` 全局符号、`--lib` 跨库调用运行 / 重载 / 可见性、`--emit --lib` 调用符号；`--gc` 保留未实例化类的声明类与静态方法、裁剪未使用 private 静态 / `--warnings`；`--target windows --elf` PE32+ |
 | `test-asm-func` | `#asm` 裸汇编函数（规范 §25，`tests/tools/check-asm-func.py`）：语法与修饰符顺序、运行期顶层函数 / 类方法（`--elf` 与 `--emit` 两路径）、`export` 经 C 链接运行、`--lib` 导出与消费、新指令编码与 GNU as 对拍、naked 无序言 / 尾声 / 清理帧、opt / ICF 保护、`--gc`、`--freestanding` 扫描、`--obj` / `--shared`、负例诊断与体内 Mortise 语句由汇编器报错；SSE packed 运行期（`movdqu` / `movdqa` / `paddd` / `pshufd` / `pinsrw` / `pxor` / `movups` / `addps`，xmm8..xmm15）、RIP 相对 + imm8 尾部夹具、`--obj` / `--shared` 库单元；AVX / AVX2 与 FMA3 运行期（`ymm`、`vpaddd` / `vaddps` / `vfmadd231ps`、`vzeroupper`；CPU 特性检测跳过）、AVX 库单元 `--obj` / `--shared` / `--emit` 与 `--target windows` PE 编译 |
 | `test-asm-builtin` | `asm()` / `asmVoid()` 编译器内建与 `mortise.arch.x86_64`（规范 §26，`tests/tools/check-asm-builtin.py`）：import 形式与 0..6 参重载、`--elf` / `--emit+gcc` / `--obj` 运行期、多参数寄存器顺序与 `asmVoid` 指针写回、caller-saved 破坏后局部变量、每调用点独立合成符号与 opt / ICF 保护、`--gc`、`--freestanding` 扫描、`--lib` 消费 `asmfn` 元数据（.o / .so）、对象文件无 prologue、未写 `ret` 不追加、非字面量 / 超 6 参 / 类型不符诊断 |
 | `test-inline-asm` | 内联汇编语句 `asm { ... }`（规范 §28，`tests/tools/check-inline-asm.py`）：上下文关键字与语句位置 / 空块、表达式位置与候选格式解析错误、`[name]` 局部与全局（`export` / 文件局部 / 命名空间 / `extern` 数据）、`this`、块内标签循环与块间隔离、破坏契约下局部值、`asm("...")` 消歧、`--elf` 与 `--emit+gcc` 两路径、opt / ICF 保护与普通函数对照、`--gc` / `--freestanding` / `--obj` / `--shared` / `--lib` / `--target windows`、未知 `[name]` / 未知指令 / 块内 Mortise 语句 / 重名标签诊断、SSE packed 内联 asm 运行期（`xmm8` / `xmm9`、`movdqu`、`paddd`）；AVX / AVX2 内联 asm 运行期（`ymm8`..`ymm10`、`vmovdqu` / `vpaddd` / `vzeroupper`，CPU 特性检测跳过） |
@@ -159,6 +160,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `tests/codegen/`：代码生成回归（`.mortise` + `.exit` 期望退出码），同一批夹具
 既跑 `test-codegen`（外部 gcc/ld 托管路径）也跑 `test-codegen-elf`（内置汇编器直接生成 ELF），
 两条路径退出码一致。
+`tests/static/`：类内部静态方法回归（`sema/` 正负例 `.mortise` + `.sema`、`codegen/` 运行期 `.exit`、`lib/` 跨库库与消费方、`names/` 多文件命名空间限定、`gc_keep/`、`gc_prune`、`windows/`），由 `test-static` 驱动。
 其余夹具目录（`test-doc-sync` 会核对本段是否覆盖 `tests/` 下的每个目录）：
 `tests/asm/`（汇编器直通 `.s` + `.exit`，`.err` 为必须拒绝的负例）、
 `tests/bounds/`（`--bounds-check`）、`tests/multi/`（`*.files` 多文件组）、

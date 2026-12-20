@@ -1,0 +1,2 @@
+sema error: line 2 col 19: static method 'f' cannot be 'abstract' (static methods are not virtual)
+semantic check failed: 1 error(s)

@@ -1317,6 +1317,8 @@ static void register_all_methods(void)
             if (m->kind == MCN_METHOD &&
                 (((struct mc_member *)m)->generics || ((struct mc_member *)m)->is_generic_inst))
                 continue;
+            /* 静态方法是普通全局函数：不占虚表槽 */
+            if (m->kind == MCN_METHOD && ((struct mc_member *)m)->is_static) continue;
             /* 接口自身成员 → 接口前缀键（$i$身份$…）；类方法 → 普通键；override → 目标接口前缀键
              * iteration 是固定协议键：接口声明 + 实现类天然同一槽号（跨库 vtb 复用） */
             char key[1024];
@@ -1387,6 +1389,7 @@ static const struct mc_node *iface_impl_member(struct mc_class *cl, struct mc_cl
     for (struct mc_class *w = cl; w; w = mc_parent(w)) {
         for (const struct mc_node *m = w->members; m; m = m->next) {
             if (m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE) continue;
+            if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_static) continue;
             const char *mn = member_impl_name_of(m);
             const char *imn = (m->kind == MCN_OVERRIDE)
                             ? ((const struct mc_override *)m)->iface_method : NULL;
@@ -1403,6 +1406,7 @@ static const struct mc_node *iface_impl_member(struct mc_class *cl, struct mc_cl
         int nfallback = 0;
         for (const struct mc_node *m = w->members; m; m = m->next) {
             if (m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE) continue;
+            if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_static) continue;
             const char *mn = member_impl_name_of(m);
             const char *imn = (m->kind == MCN_OVERRIDE)
                             ? ((const struct mc_override *)m)->iface_method : NULL;
@@ -1482,6 +1486,7 @@ static void fill_inherited_abstract_slots(struct cg_class *c, struct mc_class *c
         if (vm->def_class || !vm->impl_name || !vm->impl_sig) continue;
         for (const struct mc_node *m = cl->members; m; m = m->next) {
             if (m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE) continue;
+            if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_static) continue;
             if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_abstract) continue;
             const char *mn = member_impl_name_of(m);
             if (!mn || strcmp(mn, vm->impl_name) != 0) continue;
@@ -1510,6 +1515,7 @@ static void fill_override_ancestor_class_slots(struct cg_class *c, struct mc_cla
             for (const struct mc_node *mm = w->members; mm; mm = mm->next) {
                 if (mm->kind != MCN_METHOD) continue;
                 const struct mc_member *mf = (const struct mc_member *)mm;
+                if (mf->is_static) continue;
                 if (!mf->name || strcmp(mf->name, ov->name) != 0) continue;
                 const char *msig = member_sig_text_of(mm);
                 if (!msig || strcmp(msig, ov->sig_text) != 0) continue;
@@ -1578,6 +1584,8 @@ static void build_vtable_for(struct cg_class *c)
         if (m->kind == MCN_METHOD &&
             (((struct mc_member *)m)->generics || ((struct mc_member *)m)->is_generic_inst))
             continue;   /* 泛型方法不占虚表槽 */
+        if (m->kind == MCN_METHOD && ((struct mc_member *)m)->is_static)
+            continue;   /* 静态方法不占虚表槽（经类名直接调用） */
         if (m->kind == MCN_METHOD) {
             struct mc_member *mm = (struct mc_member *)m;
             /* 抽象方法没有函数体 → 槽位无实现（emit 0），由具体子类的覆盖填充
@@ -1649,7 +1657,7 @@ static void register_external_method_slots(void)
             for (const struct mc_node *m = c->members; m; m = m->next) {
                 if (m->kind != MCN_METHOD) continue;   /* 元数据的 override 记成 METHOD（只有实现名） */
                 const struct mc_member *mm = (const struct mc_member *)m;
-                if (!mm->name || mm->ext_slot < 0) continue;
+                if (mm->is_static || !mm->name || mm->ext_slot < 0) continue;
                 char key[1024];
                 /* 外部成员槽键（DESIGN §10.2）：接口类的方法用接口前缀键（身份 = 该外部接口
                  * symname），其它外部类用普通键（跨库继承/覆写靠它复用槽号） */
@@ -1744,6 +1752,7 @@ static void collect_external_classes(void)
                     cg->nfields++;
                 } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
                     const struct mc_member *mm = (const struct mc_member *)m;
+                    if (mm->is_static) continue;   /* 静态方法不占虚表槽 / 不参与跨库分派 */
                     /* 抽象方法（接口方法）也登记槽位：`catch (Value v)` 之后 `v.value()` 按
                      * 元数据槽号经虚表分派到实现类（库里的 Counter_value），不查找 `Value_value` */
                     if (mm->ext_slot < 0 || !mm->name) continue;
@@ -1911,6 +1920,7 @@ static const struct mc_node *call_fallback_member(const struct cg_class *mcl, co
     for (; c; c = mc_parent(c)) {
         for (const struct mc_node *m = c->members; m; m = m->next) {
             if (m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE) continue;
+            if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_static) continue;
             const char *mn = member_impl_name_of(m);
             const char *imn = (m->kind == MCN_OVERRIDE)
                             ? ((const struct mc_override *)m)->iface_method : NULL;
@@ -6791,13 +6801,20 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             /* `ns.f(...)`（规范 13.2）解析出的顶层函数声明：按非方法调用发射 */
             /* `ns.f(...)`（规范 13.2）：接收者是**命名空间名**（非局部变量）→ 按顶层函数调用发射
              * 顶层函数在 AST 里同样是 MCN_METHOD 节点（靠 symname 区分），节点类型不足以判断 */
+            /* 静态方法调用 `C.m()` / `ns::C.m()` / `C::m()`：普通直接调用（无隐藏 this，实参从 rdi 起）
+             * sema 已盖 resolved_member（is_static）与 resolved_decl；符号在调用处按类符号 + 签名拼接 */
+            int static_call = 0;
+            if (c->resolved_member && c->resolved_member->kind == MCN_METHOD &&
+                ((const struct mc_member *)c->resolved_member)->is_static &&
+                (c->fn->kind == MCN_MEMBER || c->fn->kind == MCN_NS_MEMBER))
+                static_call = 1;
             int ns_dot_fn = 0;
             if (c->fn->kind == MCN_MEMBER) {
                 struct mc_memberx *cm = (struct mc_memberx *)c->fn;
-                ns_dot_fn = cm->obj && cm->obj->kind == MCN_IDENT &&
+                ns_dot_fn = !static_call && cm->obj && cm->obj->kind == MCN_IDENT &&
                             !find_var(f, ((struct mc_ident *)cm->obj)->name);
             }
-            int is_method = (c->fn->kind == MCN_MEMBER) && !ns_dot_fn;
+            int is_method = (c->fn->kind == MCN_MEMBER) && !ns_dot_fn && !static_call;
             const char *direct = callee_fn_name(c->fn);   /* `f(...)` / `ns::f(...)`；构造调用见下 */
             /* `Type(args)` / `ns::Type(args)`：构造器调用（规范 8.x `throw <异常类型>(参数)`）→
              * 复用 new 的码生路径；**在这里分派**：在下面照样把实参求值压栈一遍，
@@ -7021,6 +7038,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                             for (const struct mc_node *mm = w->members; mm; mm = mm->next) {
                                 if (mm->kind == MCN_METHOD) {
                                     const struct mc_member *mf = (const struct mc_member *)mm;
+                                    if (mf->is_static) continue;
                                     if (mf->name && strcmp(mf->name, m->name) == 0 && !mf->is_abstract) {
                                         decl_cls = w; decl_mem = mm; decl_name = mf->name; break;
                                     }
@@ -7082,6 +7100,14 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    add rsp, 32\n");
                     bfmt(b, "    mov rax, [rbp%+d]\n", rs);
                 }
+            } else if (static_call) {
+                /* 静态方法：<类符号>_<方法名><签名键>（外部类成员用元数据 smth 的符号） */
+                const struct mc_class *sown = c->resolved_owner
+                    ? map_member_owner(f, c->resolved_owner) : NULL;
+                emit_member_call_sym(b, c->resolved_member,
+                                     sown ? csym(mc_key(sown)) : NULL,
+                                     member_name_of(c->resolved_member));
+                if (argstack_words) bfmt(b, "    add rsp, %d\n", argstack_words * 8);   /* 清理压栈实参 */
             } else {
                 const char *direct2 = callee_fn_name(c->fn);
                 /* 顶层函数调用：sema 已按命名空间解析出声明，直接用它的**发射符号名**
@@ -8947,6 +8973,9 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
             snprintf(sym, sizeof sym, "%s_dtor", ct);
         else
             member_sym_into(sym, sizeof sym, ct, m->name, m->sig_text, 0);
+    } else if (m->is_static && this_type) {
+        /* 静态方法：沿用实例方法的符号规则 `<类符号>_<方法名><签名键>`；无隐藏 this */
+        member_sym_into(sym, sizeof sym, csym(this_type), m->name, m->sig_text, 0);
     } else {
         /* 顶层函数：sema 收集阶段写入的限定符号名（`package myapp; namespace math;` → `myapp$math$f`）
          * 无命名空间（文件局部 / 入口）时就是源码名 */
@@ -8955,7 +8984,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     /* 文件局部的函数/方法不导出全局符号：无 namespace 即文件局部（规范 5），
      * 其它单元不可能引用；导出反而会跨单元撞符号；`main` 例外（入口） */
     int weak_sym_emit = 0;
-    if (is_method && this_type) {
+    if ((is_method || (m->is_static && this_type)) && this_type) {
         struct mc_class *wmc = find_mc_class(this_type);
         if (wmc && wmc->base.is_external) weak_sym_emit = 1;
     }
@@ -8964,7 +8993,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     if (has_inline_asm) braw(b, "# MORTISE_INLINE_ASM_FUNC_BEGIN\n");
     {
         int fl = 0;
-        if (is_method) {
+        if (is_method || (m->is_static && this_type)) {
             struct cg_class *cc = find_class(this_type);
             fl = cc ? cc->filelocal : 0;
         } else {
@@ -11886,6 +11915,36 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 snprintf(line, sizeof line, "fld %s %s %d %d %s %s", sym, f->name,
                          cf ? cf->offset : 0, cf ? cf->size : 0, t1, vis_name(f->access));
                 meta_emit_line(b, line);
+            } else if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_static) {
+                /* 静态方法（ABI 5 增量行 smth）：mth 行保持原语义（实例/构造/析构/转换）
+                 * 字段：<cls> <name> <symbol> <ret> <n> <vis> <sig> [param…]
+                 * 形参类型内联在同一行（旧读取器整行忽略，后续 param 行不挂到前一条方法） */
+                const struct mc_member *mm = (const struct mc_member *)m;
+                if (mm->generics) continue;
+                char msym[1024];
+                const char *msig = member_sig_text_of(m);
+                member_sym_into(msym, sizeof msym, sym, mm->name, msig, 0);
+                meta_type_into(mm->type, t1, sizeof t1);
+                int npar = 0;
+                for (const struct mc_node *q = mm->params; q; q = q->next) npar++;
+                size_t off = (size_t)snprintf(line, sizeof line, "smth %s %s %s %s %d %s %s",
+                                              sym, mm->name ? mm->name : "?", msym, t1, npar,
+                                              vis_name(mm->access), msig ? msig : "-");
+                for (const struct mc_node *q = mm->params; q; q = q->next) {
+                    const struct mc_param *pa = (const struct mc_param *)q;
+                    meta_type_into(pa->type, t1, sizeof t1);
+                    if (off >= sizeof line - 1) break;
+                    int w = snprintf(line + off, sizeof line - off, " %s%s",
+                                     pa->varargs ? "..." : "", t1);
+                    if (w < 0 || off + (size_t)w >= sizeof line) {
+                        fprintf(stderr, "codegen error: metadata line too long for static method '%s.%s'\n",
+                                c->name ? c->name : "?", mm->name ? mm->name : "?");
+                        g_cg_error = 1;
+                        break;
+                    }
+                    off += (size_t)w;
+                }
+                meta_emit_line(b, line);
             } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
                 if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->generics)
                     continue;   /* 泛型方法骨架不导出 */
@@ -12318,7 +12377,9 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             for (const struct mc_node *m = c->members; m; m = m->next) {
                 if (m->kind == MCN_METHOD && ((struct mc_member *)m)->generics)
                     continue;   /* 泛型方法骨架：不发射，实例在成员链里 */
-                if (m->kind == MCN_METHOD && !((struct mc_member *)m)->is_abstract)
+                if (m->kind == MCN_METHOD && ((struct mc_member *)m)->is_static)
+                    gen_func(b, (struct mc_member *)m, 0, mc_key(c));   /* 静态方法：无隐藏 this */
+                else if (m->kind == MCN_METHOD && !((struct mc_member *)m)->is_abstract)
                     gen_func(b, (struct mc_member *)m, 1, mc_key(c));
                 else if (m->kind == MCN_CONSTRUCTOR)
                     gen_func(b, (struct mc_member *)m, 1, mc_key(c));
@@ -12347,7 +12408,9 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         for (const struct mc_node *m = c->members; m; m = m->next) {
             if (m->kind == MCN_METHOD && ((struct mc_member *)m)->generics)
                 continue;   /* 泛型方法骨架：不发射 */
-            if (m->kind == MCN_METHOD && !((struct mc_member *)m)->is_abstract)
+            if (m->kind == MCN_METHOD && ((struct mc_member *)m)->is_static)
+                gen_func(b, (struct mc_member *)m, 0, mc_key(c));
+            else if (m->kind == MCN_METHOD && !((struct mc_member *)m)->is_abstract)
                 gen_func(b, (struct mc_member *)m, 1, mc_key(c));
             else if (m->kind == MCN_CONSTRUCTOR)
                 gen_func(b, (struct mc_member *)m, 1, mc_key(c));

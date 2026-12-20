@@ -764,34 +764,25 @@ static struct mc_node *parse_compound(struct mc_parser *p)
 }
 
 /* ---------- 类成员 ---------- */
-static struct mc_node *parse_member(struct mc_parser *p, const char *className)
-{
-    struct mc_node *annots = NULL, *atail = NULL;
-    while (kcur(p, 0, MTC_AT)) append(&annots, &atail, parse_annot_use(p));
+/* 成员前缀：注解 + 修饰符
+ * `static` 上下文关键字：只在类成员修饰符位置按声明形态识别，试探失败完整回滚为类型名 / 方法名 / 字段名 */
+struct member_prefix {
+    struct mc_node *annots, *atail;
+    struct mc_attr_set attrs;
+    enum mc_access access;
+    int had_acc, is_final, is_abstract, saw_member_self, is_static;
+    mc_src_loc loc;
+};
 
-    const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
-    struct mc_attr_set attrs = {0};
-    /* 记录**是否显式写了访问修饰符**：parse_access 无修饰符时返回默认值，
-     * 与显式 `private` 无法区分（下面 override 要按「显式非 public」报错） */
-    int had_acc = 0, saw_member_self = 0;
-    enum mc_access access = MA_NONE;
-    int is_final = 0, is_abstract = 0;
-    while (!g_err) {
-        if (kcur(p, 0, MTC_HASH)) { parse_compiler_attr(p, &attrs); continue; }
-        if (!had_acc && !is_final && !is_abstract &&
-            (kcur(p, 0, MTC_KW_PUBLIC) || kcur(p, 0, MTC_KW_PRIVATE) || kcur(p, 0, MTC_KW_SELF))) {
-            had_acc = kcur(p, 0, MTC_KW_PUBLIC) || kcur(p, 0, MTC_KW_PRIVATE) || kcur(p, 0, MTC_KW_SELF);
-            access = parse_access(p);
-            continue;
-        }
-        if (!is_final && kcur(p, 0, MTC_KW_FINAL)) { is_final = 1; adv(p); continue; }
-        if (!is_abstract && kcur(p, 0, MTC_KW_ABSTRACT)) { is_abstract = 1; adv(p); continue; }
-        /* 'self' 可作实例成员标记出现在类型前（如 `final self f64 k`） */
-        if (!saw_member_self && (had_acc || is_final || is_abstract) && kcur(p, 0, MTC_KW_SELF)) {
-            saw_member_self = 1; adv(p); continue;
-        }
-        break;
-    }
+static struct mc_node *parse_member_decl(struct mc_parser *p, const char *className,
+                                         const struct member_prefix *pf)
+{
+    struct mc_node *annots = pf->annots;
+    struct mc_attr_set attrs = pf->attrs;
+    enum mc_access access = pf->access;
+    int had_acc = pf->had_acc, is_final = pf->is_final, is_abstract = pf->is_abstract;
+    int is_static = pf->is_static;
+    mc_src_loc loc = pf->loc;
     if (reject_asm_align_combo(&attrs)) return NULL;
     /* export/extern 只用于顶层函数 */
     if (kcur(p, 0, MTC_KW_EXPORT) || kcur(p, 0, MTC_KW_EXTERN)) {
@@ -821,6 +812,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
             adv(p);
             struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
             m->access = MA_PUBLIC;
+            m->is_static = is_static;
             m->iter_override = 1;
             m->type = parse_type(p);
             /* 体里允许双返回值 `return arr, len;` */
@@ -833,6 +825,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
             return (struct mc_node *)m;
         }
         struct mc_override *o = (struct mc_override *)mk(MCN_OVERRIDE, loc);
+        o->is_static = is_static;
         /* `override Iface::m` 或 `override ns::Iface::m`（规范 4.2 限定名）
          * 类身份仍是源码名，故多出的一段只是限定段（记下用于诊断） */
         const mc_token *a = expect_ident(p);
@@ -867,6 +860,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         struct mc_member *m = (struct mc_member *)mk(MCN_DESTRUCTOR, loc);
         if (dn) m->name = strdupz(dn);
         m->access = access;              /* 修饰符落到成员上：成员级可见性判定读这里 */
+        m->is_static = is_static;
         m->annot_uses = annots;
         m->params = parse_params(p);
         m->body = parse_body_list(p);
@@ -884,6 +878,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
             reject_attrs(&attrs, "a 'transform' method");
             struct mc_member *m = (struct mc_member *)mk(MCN_TRANSFORM, loc);
             m->access = access;
+            m->is_static = is_static;
             m->type = ty;
             m->body = parse_body_list(p);
             return (struct mc_node *)m;
@@ -900,6 +895,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
             reject_attrs(&attrs, "a 'from' method");
             struct mc_member *m = (struct mc_member *)mk(MCN_FROM, loc);
             m->access = access;
+            m->is_static = is_static;
             m->type = ty;
             m->from_var = strdupz(vn);
             m->body = parse_body_list(p);
@@ -921,6 +917,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
             reject_attrs(&attrs, "an 'iteration' declaration");
             struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
             m->access = access;
+            m->is_static = is_static;
             m->type = ty;
             {
                 int saved = p->in_iteration;
@@ -935,6 +932,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
             adv(p);
             struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
             m->access = access;
+            m->is_static = is_static;
             m->type = ty;
             return (struct mc_node *)m;
         }
@@ -947,6 +945,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         struct mc_member *m = (struct mc_member *)mk(MCN_CONSTRUCTOR, loc);
         m->name = strdupz(c0);
         m->access = access;              /* 修饰符必须落到成员上（成员级可见性判定用，规范 6.2） */
+        m->is_static = is_static;
         adv(p);
         m->params = parse_params(p);
         m->body = parse_body_list(p);
@@ -959,6 +958,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     if (!nm) return NULL;
     struct mc_member *m = (struct mc_member *)mk(MCN_METHOD, loc);
     m->access = access; m->is_final = is_final; m->is_abstract = is_abstract;
+    m->is_static = is_static;
     m->abstract_explicit = is_abstract;
     m->type = ty; m->name = strdupz(nm); m->annot_uses = annots;
     /* 泛型方法：类型参数表只出现在方法上（字段没有） */
@@ -1015,6 +1015,59 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     }
     (void)className;
     return (struct mc_node *)m;
+}
+
+/* 类成员入口：注解 + 修饰符前缀（含 `static` 试探），再交声明形态解析
+ * 试探先保存状态按修饰符解析；声明形态不成立时完整回滚为普通类型名 / 字段名 / 方法名路径 */
+static struct mc_node *parse_member(struct mc_parser *p, const char *className)
+{
+    struct member_prefix pf = {0};
+    while (kcur(p, 0, MTC_AT)) append(&pf.annots, &pf.atail, parse_annot_use(p));
+    const mc_token *t0 = cur(p);
+    pf.loc = t0 ? t0->loc : (mc_src_loc){0,0};
+    struct parse_ckpt static_ck;
+    struct member_prefix saved = pf;
+    int tried_static = 0;
+    while (!g_err) {
+        if (kcur(p, 0, MTC_HASH)) { parse_compiler_attr(p, &pf.attrs); continue; }
+        if (!pf.had_acc && !pf.is_final && !pf.is_abstract &&
+            (kcur(p, 0, MTC_KW_PUBLIC) || kcur(p, 0, MTC_KW_PRIVATE) || kcur(p, 0, MTC_KW_SELF))) {
+            pf.had_acc = kcur(p, 0, MTC_KW_PUBLIC) || kcur(p, 0, MTC_KW_PRIVATE) || kcur(p, 0, MTC_KW_SELF);
+            pf.access = parse_access(p);
+            continue;
+        }
+        if (!pf.is_final && kcur(p, 0, MTC_KW_FINAL)) { pf.is_final = 1; adv(p); continue; }
+        if (!pf.is_abstract && kcur(p, 0, MTC_KW_ABSTRACT)) { pf.is_abstract = 1; adv(p); continue; }
+        /* 'self' 可作实例成员标记出现在类型前（如 `final self f64 k`） */
+        if (!pf.saw_member_self && (pf.had_acc || pf.is_final || pf.is_abstract) &&
+            kcur(p, 0, MTC_KW_SELF)) {
+            pf.saw_member_self = 1; adv(p); continue;
+        }
+        if (!pf.is_static && !tried_static && tok_is(p, 0, "static")) {
+            ckpt_save(p, &static_ck);
+            saved = pf;
+            adv(p);
+            pf.is_static = 1;
+            tried_static = 1;
+            continue;
+        }
+        break;
+    }
+    struct mc_node *res = parse_member_decl(p, className, &pf);
+    /* 回滚判定：`static` 作为类型名的形态
+     *  - 声明形态解析失败（`static f;` / `static f()`，后者 f 类型被构造器分支接住时按类名判）
+     *  - 属性 / 修饰符错误（static #section）保留静态解释的诊断，不回滚为类型名错误 */
+    int rollback = !res;
+    if (!rollback && tried_static && pf.is_static && res->kind == MCN_CONSTRUCTOR) {
+        const struct mc_member *cm = (const struct mc_member *)res;
+        if (!className || !cm->name || strcmp(cm->name, className) != 0) rollback = 1;
+    }
+    if (rollback && tried_static && pf.is_static) {
+        ckpt_restore(p, &static_ck);
+        pf = saved;
+        res = parse_member_decl(p, className, &pf);
+    }
+    return res;
 }
 
 /* ---------- 函数 ---------- */

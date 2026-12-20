@@ -1,0 +1,5 @@
+package demo.gc;
+namespace app;
+import demo.gc.glib::*;
+
+s32 main() { return K.f(); }

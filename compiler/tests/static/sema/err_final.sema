@@ -1,0 +1,2 @@
+sema error: line 2 col 10: static method 'f' cannot be 'final' (static methods are not virtual)
+semantic check failed: 1 error(s)

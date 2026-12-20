@@ -743,6 +743,112 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             struct mc_node **pp = &c->members;
             while (*pp) pp = &(*pp)->next;
             *pp = (struct mc_node *)f;
+        } else if (strcmp(cmd, "smth") == 0) {
+            /* 静态方法（ABI 5 增量行）：smth <cls> <name> <symbol> <ret> <n> <vis> <sig> [param…]
+             * 形参类型**内联**在本行（不跟 param 行）：旧读取器整行忽略，不会把后续子行挂到前一条方法 */
+            char *csym = next_tok(&q), *mname = next_tok(&q), *msym = next_tok(&q);
+            char *ret = next_tok(&q), *npar = next_tok(&q), *vis = next_tok(&q), *sig = next_tok(&q);
+            struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
+                                  strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
+            if (!c || !mname) { snprintf(errbuf, errlen, "orphan 'smth' line"); return -1; }
+            int np = 0;
+            if (parse_num(npar, 0, 64, &np) != 0) {
+                snprintf(errbuf, errlen, "implausible parameter count '%s' in 'smth' line: %s::%s",
+                         npar ? npar : "-", c->name ? c->name : "?", mname);
+                return -1;
+            }
+            if (!sig || strcmp(sig, "-") == 0) {
+                snprintf(errbuf, errlen,
+                         "library static method '%s::%s' has no signature key (metadata ABI 2 requires it)",
+                         c->name ? c->name : "?", mname);
+                return -1;
+            }
+            int sc = ext_sig_check(sig);
+            if (sc == 2) {
+                snprintf(errbuf, errlen,
+                         "signature key too long (%zu > %d bytes) in 'smth' line: %s::%s",
+                         strlen(sig), EXT_SIG_MAX, c->name ? c->name : "?", mname);
+                return -1;
+            }
+            if (sc != 0) {
+                snprintf(errbuf, errlen,
+                         "malformed signature key '%.80s' in 'smth' line: %s::%s "
+                         "(expected '$' then symbol-safe type keys)",
+                         sig, c->name ? c->name : "?", mname);
+                return -1;
+            }
+            if (!msym || strcmp(msym, "-") == 0 || !msym[0]) {
+                snprintf(errbuf, errlen, "malformed 'smth' line: static method '%s::%s' has no symbol",
+                         c->name ? c->name : "?", mname);
+                return -1;
+            }
+            struct mc_type *rt = parse_type(ret);
+            if (!rt || !rt->name || !rt->name[0]) {
+                snprintf(errbuf, errlen, "malformed 'smth' line type '%s': %s::%s",
+                         ret ? ret : "-", c->name ? c->name : "?", mname);
+                return -1;
+            }
+            struct mc_member *m = mk_member(MCN_METHOD);
+            m->is_static = 1;
+            m->name = strdup(mname);
+            m->symname = strdup(msym);
+            m->type = rt;
+            m->sig_text = strdup(sig);
+            m->access = parse_access(vis);
+            m->base.src_file = l->path ? l->path : l->file;
+            for (int i = 0; i < np; i++) {
+                char *pt = next_tok(&q);
+                if (!pt) {
+                    snprintf(errbuf, errlen,
+                             "malformed 'smth' line: expected %d parameter type(s) for %s::%s",
+                             np, c->name ? c->name : "?", mname);
+                    return -1;
+                }
+                int va = 0;
+                if (strncmp(pt, "...", 3) == 0) { va = 1; pt += 3; }
+                struct mc_type *pty = parse_type(pt);
+                if (!pty || !pty->name || !pty->name[0]) {
+                    snprintf(errbuf, errlen, "malformed parameter type in 'smth' line: %s::%s",
+                             c->name ? c->name : "?", mname);
+                    return -1;
+                }
+                struct mc_param *pa = mk_param(pty);
+                pa->varargs = va;
+                if (m->params) {
+                    struct mc_node *t = m->params;
+                    while (t->next) t = t->next;
+                    t->next = (struct mc_node *)pa;
+                } else {
+                    m->params = (struct mc_node *)pa;
+                }
+            }
+            if (next_tok(&q)) {
+                snprintf(errbuf, errlen, "malformed 'smth' line (too many parameter types): %s::%s",
+                         c->name ? c->name : "?", mname);
+                return -1;
+            }
+            /* 同类静态重载按同名同签名去重；静态与实例方法同名一律拒绝（与源码侧一致） */
+            for (const struct mc_node *x = c->members; x; x = x->next) {
+                if (x->kind != MCN_METHOD) continue;
+                const struct mc_member *om = (const struct mc_member *)x;
+                if (!om->name || strcmp(om->name, m->name) != 0) continue;
+                if (om->is_static != m->is_static) {
+                    snprintf(errbuf, errlen,
+                             "method '%s::%s' is declared as both static and instance in library metadata",
+                             c->name ? c->name : "?", m->name);
+                    return -1;
+                }
+                if (om->is_static && om->sig_text && strcmp(om->sig_text, m->sig_text) == 0) {
+                    snprintf(errbuf, errlen,
+                             "duplicate static method signature '%s%s' in library class '%s'",
+                             m->name, m->sig_text, c->name ? c->name : "?");
+                    return -1;
+                }
+            }
+            struct mc_node **pp = &c->members;
+            while (*pp) pp = &(*pp)->next;
+            *pp = (struct mc_node *)m;
+            last_sub = NULL;   /* 形参内联在本行：后续 stray param 行按 orphan 拒绝 */
         } else if (strcmp(cmd, "mth") == 0) {
             char *csym = next_tok(&q), *kind = next_tok(&q), *mname = next_tok(&q);
             char *slot = next_tok(&q), *msym = next_tok(&q), *ret = next_tok(&q);
@@ -800,6 +906,16 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             m->is_abstract = (strcmp(kind, "abstract") == 0);
             m->access = parse_access(vis);   /* 成员级访问修饰符（规范 6.2）；缺省 = 同 package */
             m->base.src_file = l->path ? l->path : l->file;
+            /* 静态与实例方法同名（不区分签名）：与源码侧同一规则，元数据也不接受 */
+            for (const struct mc_node *x = c->members; x; x = x->next) {
+                if (x->kind != MCN_METHOD) continue;
+                const struct mc_member *om = (const struct mc_member *)x;
+                if (!om->is_static || !om->name || !om->name[0] || strcmp(om->name, m->name) != 0) continue;
+                snprintf(errbuf, errlen,
+                         "method '%s::%s' is declared as both static and instance in library metadata",
+                         c->name ? c->name : "?", m->name);
+                return -1;
+            }
             /* 同类同 name+sig 的重复主行 → 元数据与源码侧「同签名即重复声明」的规则冲突 */
             if (m->sig_text) {
                 for (const struct mc_node *x = c->members; x; x = x->next) {

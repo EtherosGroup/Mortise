@@ -1,0 +1,2 @@
+sema error: line 2 col 14: 'static' cannot be applied to an 'iteration' declaration
+semantic check failed: 1 error(s)

@@ -1,0 +1,1 @@
+tests/static/sema/err_section.mortise: parse error: compiler attribute '#section' cannot be applied to a class method (line 4 col 35)

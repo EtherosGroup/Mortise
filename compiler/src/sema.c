@@ -152,6 +152,7 @@ struct mc_sema {
     int in_from;                  /* 当前函数体是否是 `from` 体（`construct` 仅限其中） */
     struct mc_type *cur_ret;      /* 当前函数返回类型 */
     int in_iteration;             /* 正在检查 `iteration` 体：允许双返回值 */
+    int in_static;                /* 正在检查静态方法体：无 this / super / 隐式实例成员 */
     struct mc_node *type_params;  /* 当前类的泛型类型参数（mc_param 链） */
     struct nsrec *namespaces;     /* 已见命名空间及其库属性 */
     struct mc_moved *moved;       /* 本函数内已 move 出的 place 路径（见 mc_moved） */
@@ -997,6 +998,7 @@ static void check_final_override(struct mc_sema *s, struct mc_class *c)
     if (!c->parent) return;
     for (const struct mc_node *m = c->members; m; m = m->next) {
         if (m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE) continue;
+        if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_static) continue;   /* 静态方法不覆写 */
         const char *mn = (m->kind == MCN_OVERRIDE) ? ((const struct mc_override *)m)->name
                                                     : ((const struct mc_member *)m)->name;
         const char *msig = member_sig_text(m);
@@ -1024,11 +1026,13 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
     for (const struct mc_node *m = c->members; m; m = m->next) {
         if (m->kind != MCN_METHOD) continue;
         const struct mc_member *mm = (const struct mc_member *)m;
+        if (mm->is_static) continue;   /* 静态方法不覆写父类实例方法，也不受接口契约约束 */
         if (!mm->name || mm->is_abstract) continue;
         for (const struct mc_class *k = class_parent_view(s, c); k; k = class_parent_view(s, k)) {
             for (const struct mc_node *q = k->members; q; q = q->next) {
                 if (q->kind != MCN_METHOD) continue;
                 const struct mc_member *om = (const struct mc_member *)q;
+                if (om->is_static) continue;
                 if (!om->name || strcmp(om->name, mm->name) != 0) continue;
                 if (!sig_key_eq(om->sig_text, mm->sig_text)) continue;
                 if (!type_eq(mm->type, om->type))
@@ -1145,6 +1149,7 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
                 for (const struct mc_node *q = k->members; q; q = q->next) {
                     if (q->kind != MCN_METHOD) continue;
                     const struct mc_member *om = (const struct mc_member *)q;
+                    if (om->is_static) continue;
                     if (!om->name || !ov->name || strcmp(om->name, ov->name) != 0) continue;
                     if (!sig_key_eq(om->sig_text, ov->sig_text)) continue;
                     anc = om;
@@ -1173,6 +1178,7 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
             for (const struct mc_node *q = k->members; q; q = q->next) {
                 if (q->kind != MCN_METHOD) continue;
                 const struct mc_member *om = (const struct mc_member *)q;
+                if (om->is_static) continue;
                 if (om->name && strcmp(om->name, ov->iface_method) == 0) { at = om; ak = k; break; }
             }
         }
@@ -2659,6 +2665,8 @@ static struct mc_node *find_class_member_d(struct mc_sema *s, const struct mc_cl
 {
     if (hidden) *hidden = 0;
     for (const struct mc_node *m = c->members; m; m = m->next) {
+        /* 静态方法不属于实例成员集合：只经类名 `C.m(...)` 解析（继承也不传递） */
+        if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_static) continue;
         if (m->kind == MCN_FIELD || m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE ||
             m->kind == MCN_ITERATION) {
             const char *mn = cls_member_name(m);
@@ -3912,7 +3920,7 @@ static struct mc_type *check_lvalue_inner(struct mc_sema *s, struct mc_node *n)
              * 局部变量 / 形参在块作用域 ⇒ 优先 */
             int from_global = (s->global && sym && find_sym(s->global, id->name) == sym);
             if (!sym || from_global) {
-                if (s->cur_class) {
+                if (s->cur_class && !s->in_static) {
                     int hid = 0;
                     struct mc_node *fm = find_class_member(s, s->cur_class, id->name, &hid);
                     if (fm && fm->kind == MCN_FIELD) {
@@ -3922,6 +3930,16 @@ static struct mc_type *check_lvalue_inner(struct mc_sema *s, struct mc_node *n)
                     }
                 }
                 if (!sym) {
+                    if (s->in_static && s->cur_class) {
+                        int hid = 0;
+                        struct mc_node *fm = find_class_member(s, s->cur_class, id->name, &hid);
+                        if (fm && fm->kind == MCN_FIELD) {
+                            sema_err(s, n->loc, "instance field '%s' of class '%s' is not available in a "
+                                                "static method; access it through an object",
+                                     id->name, s->cur_class->name ? s->cur_class->name : "?");
+                            return NULL;
+                        }
+                    }
                     if (vis_hidden(s, id->name))
                         sema_err(s, n->loc, "identifier '%s' is not visible in this file%s",
                                  id->name, vis_hint(s, id->name));
@@ -4598,6 +4616,109 @@ static const char *ns_qual_of(const struct mc_node *obj)
         pos += (size_t)w;
     }
     return b;
+}
+
+/* 类名引用表达式（静态方法调用与静态方法值访问共用）：`C` / `ns::C` / `ns.C`
+ * 局部变量 / 形参 / 全局值优先：`C` 命中非类符号时返回 NULL（按普通作用域规则）
+ * out_sym 非 NULL 时带回解析到的类符号（调用方盖章 used / 引用 / 码生） */
+static struct mc_class *class_ref_of_expr(struct mc_sema *s, const struct mc_node *e,
+                                          int qual_scope, struct mc_sym **out_sym)
+{
+    if (out_sym) *out_sym = NULL;
+    if (!e) return NULL;
+    if (e->kind == MCN_IDENT) {
+        /* qual_scope：`::` 限定路径按命名空间解析，忽略局部值遮蔽；点号路径局部值优先 */
+        struct mc_sym *y = find_sym(qual_scope ? s->global : s->cur,
+                                    ((const struct mc_ident *)e)->name);
+        if (y && y->kind == SYM_CLASS) {
+            if (out_sym) *out_sym = y;
+            return (struct mc_class *)y->node;
+        }
+        return NULL;
+    }
+    if (e->kind == MCN_NS_MEMBER) {
+        struct mc_memberx *m = (struct mc_memberx *)e;
+        const char *qns = ns_qual_of(m->obj);
+        int nv = 0;
+        if (!qns || !m->name) return NULL;
+        s->ambiguous = 0;
+        struct mc_sym *y = find_sym_qual(s, qns, m->name, &nv);
+        if (y && y->kind == SYM_CLASS) {
+            if (out_sym) *out_sym = y;
+            return (struct mc_class *)y->node;
+        }
+        return NULL;
+    }
+    if (e->kind == MCN_MEMBER) {
+        /* `ns.C` 点号限定：根标识符不是任何值绑定（与 `ns.f(...)` 的判定一致） */
+        struct mc_memberx *m = (struct mc_memberx *)e;
+        const struct mc_node *root = m->obj;
+        while (root && root->kind == MCN_MEMBER) root = ((const struct mc_memberx *)root)->obj;
+        if (!root || root->kind != MCN_IDENT) return NULL;
+        if (!qual_scope && find_sym(s->cur, ((const struct mc_ident *)root)->name)) return NULL;
+        const char *qns = ns_qual_of(m->obj);
+        int nv = 0;
+        if (!qns || !m->name) return NULL;
+        s->ambiguous = 0;
+        struct mc_sym *y = find_sym_qual(s, qns, m->name, &nv);
+        if (y && y->kind == SYM_CLASS) {
+            if (out_sym) *out_sym = y;
+            return (struct mc_class *)y->node;
+        }
+        return NULL;
+    }
+    return NULL;
+}
+
+/* 类自己声明的静态方法（按名，忽略可见性；诊断提示用） */
+static const struct mc_member *find_static_method_raw(const struct mc_class *c, const char *name)
+{
+    if (!c || !name) return NULL;
+    for (const struct mc_node *m = c->members; m; m = m->next)
+        if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_static &&
+            ((const struct mc_member *)m)->name &&
+            strcmp(((const struct mc_member *)m)->name, name) == 0)
+            return (const struct mc_member *)m;
+    return NULL;
+}
+
+/* 父类链上声明的静态方法（v1 不继承：只用于给 `Sub.m()` / `obj.m()` 提示正确的类名） */
+static const struct mc_member *find_static_ancestor(struct mc_sema *s, const struct mc_class *c,
+                                                    const char *name, const struct mc_class **owner)
+{
+    if (owner) *owner = NULL;
+    for (const struct mc_class *k = class_parent_view(s, c); k; k = class_parent_view(s, k)) {
+        const struct mc_member *sm = find_static_method_raw(k, name);
+        if (sm) {
+            if (owner) *owner = k;
+            return sm;
+        }
+    }
+    return NULL;
+}
+
+/* 类（含继承链）里是否有名为 name 的实例成员（字段 / 方法 / override / iteration） */
+static int class_has_instance_member(struct mc_sema *s, const struct mc_class *c, const char *name)
+{
+    if (!c || !name) return 0;
+    for (const struct mc_class *k = c; k; k = class_parent_view(s, k)) {
+        for (const struct mc_node *m = k->members; m; m = m->next) {
+            if (m->kind == MCN_METHOD) {
+                const struct mc_member *mm = (const struct mc_member *)m;
+                if (!mm->is_static && mm->name && strcmp(mm->name, name) == 0) return 1;
+            } else if (m->kind == MCN_FIELD) {
+                const struct mc_member *mm = (const struct mc_member *)m;
+                if (mm->name && strcmp(mm->name, name) == 0) return 1;
+            } else if (m->kind == MCN_OVERRIDE) {
+                const struct mc_override *ov = (const struct mc_override *)m;
+                if ((ov->name && strcmp(ov->name, name) == 0) ||
+                    (ov->iface_method && strcmp(ov->iface_method, name) == 0)) return 1;
+            } else if (m->kind == MCN_ITERATION) {
+                if (strcmp(name, "__iteration") == 0) return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 /* ---------- 实参检查 ---------- */
@@ -5537,6 +5658,8 @@ static int cands_append_class(struct mc_sema *s, const struct mc_class *c, const
         /* iteration 的调用名固定为内部协议名（与 find_class_member_d 一致） */
         if (!hit && m->kind == MCN_ITERATION && strcmp(name, "__iteration") == 0) hit = 1;
         if (!hit) continue;
+        /* 静态方法不参与实例调用候选：`obj.m()` / 虚表 / 继承链只看实例方法 */
+        if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_static) continue;
         if (!member_visible_from(s, c, m)) { (*nhidden)++; continue; }
         if (cand_is_dup(out, n, m)) continue;
         if (n >= max) { (*noverflow)++; continue; }
@@ -5860,6 +5983,15 @@ static int resolve_method_call(struct mc_sema *s, struct mc_class *recv, const c
         return 0;
     }
     if (n == 0) {
+        /* `obj.m()` 不匹配静态方法：提示按声明类调用（v1 不继承） */
+        const struct mc_class *sowner = recv;
+        const struct mc_member *sm = find_static_method_raw(recv, name);
+        if (!sm) sm = find_static_ancestor(s, recv, name, &sowner);
+        if (sm) {
+            sema_err(s, loc, "method '%s' of class '%s' is static; call it on the class: '%s.%s(...)'",
+                     name, recv->name, sowner->name ? sowner->name : "?", name);
+            return 0;
+        }
         /* 沿用既有的「没有该方法 / 存在但不可访问」诊断（字段同名也走这里，与旧路径一致） */
         int hidden = 0;
         (void)find_class_member(s, recv, name, &hidden);
@@ -6043,6 +6175,150 @@ static int resolve_ctor_call(struct mc_sema *s, struct mc_class *cc, struct mc_n
     out->multi = 1;
     out->params = cand_params_alloc(&cands[pick]);
     return 1;
+}
+
+/* 静态方法候选（只取声明类自己的 static 方法；v1 不继承、不参与虚表/override）
+ * 返回新候选数；不可见同名重载计入 nhidden（单候选快路径与隐藏诊断用） */
+static int cands_append_static(struct mc_sema *s, const struct mc_class *c, const char *name,
+                               struct overload_cand *out, int n, int max,
+                               int *nhidden, int *noverflow)
+{
+    struct sig_env env = {0};
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind != MCN_METHOD) continue;
+        const struct mc_member *mm = (const struct mc_member *)m;
+        if (!mm->is_static || !mm->name || strcmp(mm->name, name) != 0) continue;
+        if (!member_visible_from(s, c, m)) { (*nhidden)++; continue; }
+        if (cand_is_dup(out, n, m)) continue;
+        if (n >= max) { (*noverflow)++; continue; }
+        cand_build_env(s, c, m, &env, &out[n]);
+        n++;
+    }
+    return n;
+}
+
+/* 静态方法调用解析：ClassName.m(args) / ns::ClassName.m(args) / ClassName::m(args)
+ * 只匹配声明类的静态方法（v1 不继承）；同名实例成员 / 父类静态 / 不可见 / 泛型各有定点诊断
+ * 返回 1 = 选中；0 = 已报错
+ * 单候选不预求值实参（调用方走 check_call_args 原样） */
+static int resolve_static_call(struct mc_sema *s, struct mc_class *cls, const char *name,
+                               struct mc_node *args, mc_src_loc loc, int had_type_args,
+                               struct call_choice *out)
+{
+    struct overload_cand cands[SEMA_MAX_CANDS];
+    int n = 0, nhidden = 0, noverflow = 0;
+    memset(out, 0, sizeof *out);
+    n = cands_append_static(s, cls, name, cands, n, SEMA_MAX_CANDS, &nhidden, &noverflow);
+    if (noverflow > 0) {
+        sema_err(s, loc, "too many static overloads of '%s' (limit %d)", name, SEMA_MAX_CANDS);
+        return 0;
+    }
+    if (n == 0) {
+        const struct mc_member *raw = find_static_method_raw(cls, name);
+        if (raw || nhidden > 0) {
+            sema_err(s, loc, "static method '%s' of class '%s' is not accessible from this file%s",
+                     name, cls->name, member_vis_hint(s, cls, name));
+            return 0;
+        }
+        if (class_has_instance_member(s, cls, name)) {
+            sema_err(s, loc, "class '%s' has no static method '%s'; '%s' is an instance method — "
+                             "call it on an instance (e.g. 'obj.%s(...)')",
+                     cls->name, name, name, name);
+            return 0;
+        }
+        const struct mc_class *aowner = NULL;
+        if (find_static_ancestor(s, cls, name, &aowner)) {
+            sema_err(s, loc, "class '%s' has no static method '%s'; static method '%s' is declared in "
+                             "base class '%s' and is not inherited — call '%s.%s(...)'",
+                     cls->name, name, name, aowner->name ? aowner->name : "?",
+                     aowner->name ? aowner->name : "?", name);
+            return 0;
+        }
+        sema_err(s, loc, "class '%s' has no static method '%s'%s%s", cls->name, name,
+                 parent_ambiguity_hint(cls), member_typo_hint(s, cls, name));
+        return 0;
+    }
+    if (had_type_args) {
+        sema_err(s, loc, "static method '%s' of class '%s' is not generic (remove the type arguments)",
+                 name, cls->name);
+        return 0;
+    }
+    if (n == 1 && nhidden == 0) {
+        out->member = cands[0].m;
+        out->owner = cands[0].owner;
+        out->params = cand_params_alloc(&cands[0]);
+        out->ret = cands[0].ret;
+        return 1;
+    }
+    int na = args_count(args);
+    if (na > SEMA_MAX_CALL_ARGS) {
+        sema_err(s, loc, "too many arguments (%d > %d)", na, SEMA_MAX_CALL_ARGS);
+        return 0;
+    }
+    struct mc_node *an[SEMA_MAX_CALL_ARGS];
+    const struct mc_type *at[SEMA_MAX_CALL_ARGS];
+    int i = 0;
+    for (struct mc_node *a = args; a && i < na; a = a->next, i++) {
+        an[i] = a;
+        at[i] = out->pre[i] = check_expr(s, a);
+    }
+    out->npre = na;
+    out->args_evaluated = 1;
+    int pick = -1, sel[SEMA_MAX_CANDS], nsel = 0;
+    int r = select_overload(s, cands, n, an, at, na, NULL, 0, &pick, sel, &nsel);
+    if (r == 0) {
+        char ad[512], cd[1024];
+        args_display_into(at, na, ad, sizeof ad);
+        int all[SEMA_MAX_CANDS];
+        for (int k = 0; k < n; k++) all[k] = k;
+        cands_display_into(cands, all, n, name, cd, sizeof cd);
+        sema_err(s, loc, "no overload of static method '%s' matches arguments (%s); candidates: %s",
+                 name, ad, cd);
+        return 0;
+    }
+    if (r == 2) {
+        char ad[512], cd[1024];
+        args_display_into(at, na, ad, sizeof ad);
+        cands_display_into(cands, sel, nsel, name, cd, sizeof cd);
+        sema_err(s, loc, "ambiguous overload of static method '%s' for arguments (%s); candidates: %s; "
+                         "add an explicit cast", name, ad, cd);
+        return 0;
+    }
+    out->member = cands[pick].m;
+    out->owner = cands[pick].owner;
+    out->multi = 1;
+    out->params = cand_params_alloc(&cands[pick]);
+    out->ret = cands[pick].ret;
+    return 1;
+}
+
+/* 类名上的静态方法调用：盖章 resolved_member / resolved_owner / resolved_decl，
+ * 校验实参（单候选原样 / 多候选一次求值），标记 used 与调用边 */
+static struct mc_type *check_static_call(struct mc_sema *s, struct mc_class *cls, struct mc_sym *cls_sym,
+                                         struct mc_call *c, const char *name, mc_src_loc name_loc,
+                                         mc_src_loc obj_loc)
+{
+    struct call_choice ch;
+    int ok = resolve_static_call(s, cls, name, c->args, c->fn->loc, c->type_args != NULL, &ch);
+    if (!ok) {
+        if (!ch.args_evaluated)
+            for (struct mc_node *a = c->args; a; a = a->next) check_expr(s, a);
+        return NULL;
+    }
+    /* 只有解析成功才记类引用 / used（失败路径保持旧诊断输出，引用集合不额外出现类名） */
+    if (cls_sym) cls_sym->used = 1;
+    sema_add_ref_name(s, cls->name, obj_loc, cls->base.loc, cls->base.src_file, "class");
+    struct mc_node *mb = (struct mc_node *)ch.member;
+    struct mc_type *ret = ch.ret ? ch.ret : cls_member_type(mb);
+    c->resolved_member = mb;
+    c->resolved_owner = cls;
+    c->resolved_decl = mb;
+    if (ch.multi) check_call_args_impl(s, ch.params, c->args, c->fn->loc, NULL, NULL, ch.pre, ch.npre);
+    else check_call_args(s, ch.params, c->args, c->fn->loc, NULL, NULL);
+    if (mb->kind == MCN_METHOD) ((struct mc_member *)mb)->used = 1;
+    sema_add_ref_name(s, name, name_loc, mb->loc, cls->base.src_file, "method");
+    sema_add_call(s, name, mb->loc, cls->base.src_file, "method", name_loc);
+    return ret;
 }
 
 /* 顶层函数调用的最终解析与实参校验：
@@ -6452,6 +6728,7 @@ static const struct mc_node *class_has_slot_impl(struct mc_sema *s, const struct
         for (const struct mc_node *m = k->members; m; m = m->next) {
             if (m->kind == MCN_METHOD) {
                 const struct mc_member *mm = (const struct mc_member *)m;
+                if (mm->is_static) continue;   /* 静态方法不占抽象/接口槽 */
                 if (mm->is_abstract || !mm->name || strcmp(mm->name, name) != 0) continue;
                 if (sig_key_eq(mm->sig_text, sig)) return m;
             } else if (m->kind == MCN_OVERRIDE) {
@@ -6616,6 +6893,17 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             return NULL;
         }
         if (fc.n == 0) {
+            /* 裸调用静态方法 / 实例方法：不走类成员解析（静态方法必须写类名） */
+            if (s->cur_class && id->name) {
+                const struct mc_member *sm = find_static_method_raw(s->cur_class, id->name);
+                if (sm) {
+                    sema_err(s, fn->loc, "static method '%s' of class '%s' must be called on the class: "
+                                         "'%s.%s(...)'",
+                             id->name, s->cur_class->name ? s->cur_class->name : "?",
+                             s->cur_class->name ? s->cur_class->name : "?", id->name);
+                    return NULL;
+                }
+            }
             if (vis_hidden(s, id->name))
                 sema_err(s, fn->loc, "function '%s' is not visible in this file%s", id->name, vis_hint(s, id->name));
             else
@@ -6684,6 +6972,15 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 }
                 /* 歧义/解析失败：与旧行为一致，落到下面的成员调用路径 */
             }
+        }
+        /* `C.m(args)` / `ns::C.m(args)` / `ns.C.m(args)`：类名上的静态方法调用（v1 不继承）
+         * 类名被局部变量 / 全局值遮蔽时 class_ref_of_expr 返回 NULL，落回实例调用路径 */
+        {
+            struct mc_sym *cls_sym = NULL;
+            struct mc_class *kref = class_ref_of_expr(s, m->obj, 0, &cls_sym);
+            if (kref && kref->ckind != MCK_ENUM)
+                return check_static_call(s, kref, cls_sym, c, m->name, m->name_loc,
+                                         m->obj ? m->obj->loc : fn->loc);
         }
         struct mc_type *ot = check_expr(s, m->obj);
         if (!ot) return NULL;
@@ -7554,22 +7851,19 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         }
         struct mc_sym *sym = fc.n > 0 ? fc.syms[0] : NULL;
         if (!sym) {
+            /* `C::m()` / `ns::C::m()`：类名上的静态方法调用（v1 不继承）
+             * `::` 路径按命名空间解析，忽略局部值遮蔽；先于「不可见/未定义命名空间成员」判定 */
+            struct mc_sym *cls_sym = NULL;
+            struct mc_class *kref = class_ref_of_expr(s, nm->obj, 1, &cls_sym);
+            if (kref && kref->ckind != MCK_ENUM)
+                return check_static_call(s, kref, cls_sym, c, nm->name, nm->name_loc,
+                                         nm->obj ? nm->obj->loc : fn->loc);
             if (nv) sema_err(s, fn->loc, "namespace member '%s::%s' is not accessible from this file%s",
                              qns, nm->name, vis_hint(s, nm->name));
-            else {
-                /* `C::f()` 而 C 是**类**：给出针对性诊断（类静态成员不存在），
-                 * 避开误导性的「namespace 'C' must be ... imported」 */
-                struct mc_sym *cs = find_sym(s->global, qns);
-                if (cs && cs->kind == SYM_CLASS)
-                    sema_err(s, fn->loc,
-                             "'%s::%s' — '%s' is a class, not a namespace; class static members are not "
-                             "supported (call '%s' on an instance, or define a top-level function)",
-                             qns, nm->name, qns, nm->name);
-                else
-                    sema_err(s, fn->loc, "undefined namespace member '%s::%s' "
-                                         "(namespace '%s' must be this file's namespace or imported)",
-                             qns, nm->name, qns);
-            }
+            else
+                sema_err(s, fn->loc, "undefined namespace member '%s::%s' "
+                                     "(namespace '%s' must be this file's namespace or imported)",
+                         qns, nm->name, qns);
             return NULL;
         }
         if (!sym->ns) { sema_err(s, fn->loc, "'%s' has no namespace", qns); return NULL; }
@@ -7613,6 +7907,10 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             return NULL;
         }
         if (!s->cur_class) { sema_err(s, fn->loc, "'super(...)' used outside a class"); return NULL; }
+        if (s->in_static) {
+            sema_err(s, fn->loc, "'super(...)' is not available in a static method");
+            return NULL;
+        }
         if (!s->in_ctor)
             sema_err(s, fn->loc, "'super(...)' is only allowed in a constructor (规范 7.10)");
 
@@ -7676,6 +7974,11 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
         case MCN_NULL_LIT:  return mk_primary("null");
         case MCN_THIS: {
             if (!s->cur_class) { sema_err(s, n->loc, "'this' used outside a class"); return NULL; }
+            if (s->in_static) {
+                sema_err(s, n->loc, "'this' is not available in a static method "
+                                    "(access an instance through an object)");
+                return NULL;
+            }
             /* 泛型类的实例上下文：this 的类型按**源码类型名 + 具体实参**给
              * （成员查找用 resolved 的实例上下文，类型比较/诊断读作 Box<s32>） */
             if (s->cur_class->inst_of) {
@@ -7700,6 +8003,10 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_SUPER: {
             if (!s->cur_class) { sema_err(s, n->loc, "'super' used outside a class"); return NULL; }
+            if (s->in_static) {
+                sema_err(s, n->loc, "'super' is not available in a static method");
+                return NULL;
+            }
             /* `super.member`：类型带**父类身份**（`parent_resolved`）；下游按源码名查找，
              * 同名类存在时会取到无关的另一个类（H6） */
             struct mc_class *pc = class_parent_view(s, s->cur_class);
@@ -7725,8 +8032,9 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             int from_global = (s->global && sym && find_sym(s->global, id->name) == sym);
             if (!sym || from_global) {
                 /* 规范 7.11：类成员体内可直接用**字段名**（`text` 即 `this.text`）——
-                 * 标记 `bare_field`，codegen 按 `this.<字段>` 取值；赋值/移动/取址仍要求显式 `this.` */
-                if (s->cur_class) {
+                 * 标记 `bare_field`，codegen 按 `this.<字段>` 取值；赋值/移动/取址仍要求显式 `this.`
+                 * 静态方法无 this：裸字段名不解析为实例字段，按普通作用域继续找顶层 / 全局 */
+                if (s->cur_class && !s->in_static) {
                     int hid = 0;
                     struct mc_node *fm = find_class_member(s, s->cur_class, id->name, &hid);
                     if (fm && fm->kind == MCN_FIELD) {
@@ -7740,6 +8048,16 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                     }
                 }
                 if (!sym) {
+                    if (s->in_static && s->cur_class) {
+                        int hid = 0;
+                        struct mc_node *fm = find_class_member(s, s->cur_class, id->name, &hid);
+                        if (fm && fm->kind == MCN_FIELD) {
+                            sema_err(s, n->loc, "instance field '%s' of class '%s' is not available in a "
+                                                "static method; access it through an object",
+                                     id->name, s->cur_class->name ? s->cur_class->name : "?");
+                            return NULL;
+                        }
+                    }
                     if (vis_hidden(s, id->name))
                         sema_err(s, n->loc, "identifier '%s' is not visible in this file%s",
                                  id->name, vis_hint(s, id->name));
@@ -8103,15 +8421,29 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                     return mk_primary(ec2->name);
                 }
             }
-            /* `C.v`（对象是**类名**）：类没有静态成员 ⇒ 给针对性诊断，不落到
-             * 「undefined identifier 'C'」这种看不出原因的报错 */
-            if (m->obj && m->obj->kind == MCN_IDENT && !((struct mc_ident *)m->obj)->ns_qual) {
-                const char *on = ((struct mc_ident *)m->obj)->name;
-                struct mc_sym *os = on ? find_sym(s->cur, on) : NULL;
-                if (os && os->kind == SYM_CLASS) {
-                    sema_err(s, n->loc,
-                             "'%s' is a class, not a value; class static members are not supported "
-                             "(call '%s' on an instance, or define a top-level function)", on, m->name);
+            /* `C.m` / `ns::C.m`（对象是**类名**）：类名上只允许静态方法，且必须调用；
+             * 实例成员 / 无此静态方法各有定点诊断 */
+            {
+                struct mc_class *kref = class_ref_of_expr(s, m->obj, 0, NULL);
+                if (kref) {
+                    const struct mc_class *sowner = kref;
+                    const struct mc_member *sm = find_static_method_raw(kref, m->name);
+                    if (!sm) sm = find_static_ancestor(s, kref, m->name, &sowner);
+                    if (sm) {
+                        sema_err(s, n->loc, "static method '%s' of class '%s' must be called on the class: "
+                                            "'%s.%s(...)'",
+                                 m->name, sowner->name ? sowner->name : "?",
+                                 sowner->name ? sowner->name : "?", m->name);
+                    } else if (class_has_instance_member(s, kref, m->name)) {
+                        sema_err(s, n->loc, "'%s.%s' — '%s' is a class, not a value; '%s' is an instance "
+                                            "member of class '%s' — access it through an instance",
+                                 kref->name, m->name, kref->name, m->name, kref->name);
+                    } else {
+                        sema_err(s, n->loc, "'%s.%s' — '%s' is a class, not a value; class '%s' has no "
+                                            "static method '%s'%s%s",
+                                 kref->name, m->name, kref->name, kref->name, m->name,
+                                 parent_ambiguity_hint(kref), member_typo_hint(s, kref, m->name));
+                    }
                     return NULL;
                 }
             }
@@ -8134,8 +8466,20 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             if (!mb) {
                 if (hidden) sema_err(s, n->loc, "member '%s' of class '%s' is not accessible from this file%s",
                                      m->name, cls->name, member_vis_hint(s, cls, m->name));
-                else sema_err(s, n->loc, "class '%s' has no member '%s'%s%s", cls->name, m->name,
-                              parent_ambiguity_hint(cls), member_typo_hint(s, cls, m->name));
+                else {
+                    /* `obj.m` 的 m 是静态方法：不在实例成员集合里，提示按类名调用 */
+                    const struct mc_class *sowner = cls;
+                    const struct mc_member *sm = find_static_method_raw(cls, m->name);
+                    if (!sm) sm = find_static_ancestor(s, cls, m->name, &sowner);
+                    if (sm)
+                        sema_err(s, n->loc, "static method '%s' of class '%s' must be called on the class: "
+                                            "'%s.%s(...)'",
+                                 m->name, sowner->name ? sowner->name : "?",
+                                 sowner->name ? sowner->name : "?", m->name);
+                    else
+                        sema_err(s, n->loc, "class '%s' has no member '%s'%s%s", cls->name, m->name,
+                                 parent_ambiguity_hint(cls), member_typo_hint(s, cls, m->name));
+                }
                 return NULL;
             }
             check_place_read(s, n, n->loc);   /* 该字段已被 move 出 → 报错 */
@@ -8169,15 +8513,31 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             s->ambiguous = 0;
             struct mc_sym *sym = qns ? find_sym_qual(s, qns, m->name, &nv) : NULL;
             if (!sym) {
-                struct mc_sym *cs = qns ? find_sym(s->global, qns) : NULL;
-                if (cs && cs->kind == SYM_CLASS)
-                    sema_err(s, n->loc,
-                             "'%s::%s' — '%s' is a class, not a namespace; class static members are not "
-                             "supported (call '%s' on an instance, or define a top-level function)",
-                             qns, m->name, qns, m->name);
-                else
-                    sema_err(s, n->loc, "undefined namespace member '%s::%s'%s",
-                             qns ? qns : "?", m->name, nv ? vis_hint(s, m->name) : "");
+                /* `C::m` / `ns::C::m`（对象是类名）：类名上只允许静态方法，且必须调用 */
+                struct mc_class *kref = class_ref_of_expr(s, m->obj, 1, NULL);
+                if (kref) {
+                    const struct mc_class *sowner = kref;
+                    const struct mc_member *sm = find_static_method_raw(kref, m->name);
+                    if (!sm) sm = find_static_ancestor(s, kref, m->name, &sowner);
+                    if (sm) {
+                        sema_err(s, n->loc, "static method '%s' of class '%s' must be called on the class: "
+                                            "'%s.%s(...)'",
+                                 m->name, sowner->name ? sowner->name : "?",
+                                 sowner->name ? sowner->name : "?", m->name);
+                    } else if (class_has_instance_member(s, kref, m->name)) {
+                        sema_err(s, n->loc, "'%s::%s' — '%s' is a class, not a namespace; '%s' is an instance "
+                                            "member of class '%s' — access it through an instance",
+                                 kref->name, m->name, kref->name, m->name, kref->name);
+                    } else {
+                        sema_err(s, n->loc, "'%s::%s' — '%s' is a class, not a namespace; class '%s' has no "
+                                            "static method '%s'%s%s",
+                                 kref->name, m->name, kref->name, kref->name, m->name,
+                                 parent_ambiguity_hint(kref), member_typo_hint(s, kref, m->name));
+                    }
+                    return NULL;
+                }
+                sema_err(s, n->loc, "undefined namespace member '%s::%s'%s",
+                         qns ? qns : "?", m->name, nv ? vis_hint(s, m->name) : "");
                 return NULL;
             }
             /* 类名非值（枚举常量由 `ns::Color.Red` 的成员分支处理；类名的其它用法无意义） */
@@ -9871,6 +10231,8 @@ static void check_func(struct mc_sema *s, struct mc_member *m)
     }
     int saved_vol = s->uses_volatile;
     s->uses_volatile = 0;
+    int saved_static = s->in_static;
+    s->in_static = (m->base.kind == MCN_METHOD && m->is_static) ? 1 : 0;
     resolve_type(s, ret);
     const char *pn = g_cur_fn_name, *pf = g_cur_fn_file;
     mc_src_loc pl = g_cur_fn_loc;
@@ -9887,6 +10249,7 @@ static void check_func(struct mc_sema *s, struct mc_member *m)
     check_func_body(s, m->params, m->body, ret, m->base.loc);
     m->uses_volatile = s->uses_volatile;
     s->uses_volatile = saved_vol;
+    s->in_static = saved_static;
     g_cur_fn_name = pn; g_cur_fn_file = pf; g_cur_fn_loc = pl;
     s->type_params = saved_tp;
 }
@@ -10357,6 +10720,26 @@ static void check_member_uniqueness(struct mc_sema *s, struct mc_class *c)
                                         "(at most one 'override' per interface method)", cn, bi);
                 break;
             }
+            /* 静态方法 × 实例方法/override：同名一律禁止（不区分签名；含接口方法名） */
+            {
+                int a_st = (a->kind == MCN_METHOD && ((const struct mc_member *)a)->is_static);
+                int b_st = (b->kind == MCN_METHOD && ((const struct mc_member *)b)->is_static);
+                int a_inst = (a->kind == MCN_METHOD && !a_st) || a->kind == MCN_OVERRIDE;
+                int b_inst = (b->kind == MCN_METHOD && !b_st) || b->kind == MCN_OVERRIDE;
+                if ((a_st || b_st) && (a_inst || b_inst)) {
+                    int clash = (an && bn && strcmp(an, bn) == 0) ||
+                                (an && bi && strcmp(an, bi) == 0) ||
+                                (ai && bn && strcmp(ai, bn) == 0) ||
+                                (ai && bi && strcmp(ai, bi) == 0);
+                    if (clash) {
+                        sema_err(s, b->loc,
+                                 "duplicate member name '%s' in class '%s': a static method and an instance "
+                                 "method cannot share a name (even with different parameter types)",
+                                 a_st ? (an ? an : "?") : (bn ? bn : "?"), cn);
+                        break;
+                    }
+                }
+            }
             /* 方法 × 方法/override：同名且同签名 = 重复声明（返回类型不参与签名） */
             if (an && bn && strcmp(an, bn) == 0 &&
                 sig_key_eq(member_sig_text(a), member_sig_text(b))) {
@@ -10564,12 +10947,14 @@ static void inherit_parent_sigs(struct mc_sema *s, struct mc_class *c)
     for (struct mc_node *mn = c->members; mn; mn = mn->next) {
         if (mn->kind != MCN_METHOD) continue;
         struct mc_member *m = (struct mc_member *)mn;
+        if (m->is_static) continue;   /* 静态方法不继承、不参与父子槽键对齐 */
         if (!m->name || m->generics || m->is_generic_inst) continue;
         const struct mc_node *picked = NULL;
         for (const struct mc_class *k = class_parent_view(s, c); k && !picked; k = class_parent_view(s, k)) {
             for (const struct mc_node *pm = k->members; pm; pm = pm->next) {
                 if (pm->kind != MCN_METHOD) continue;
                 const struct mc_member *pmm = (const struct mc_member *)pm;
+                if (pmm->is_static) continue;
                 if (!pmm->name || strcmp(pmm->name, m->name) != 0) continue;
                 if (pmm->generics) continue;
                 if (!params_types_equal(pmm->params, m->params)) continue;
@@ -10587,8 +10972,99 @@ static void inherit_parent_sigs(struct mc_sema *s, struct mc_class *c)
     }
 }
 
+/* 静态方法允许对象 / 修饰符组合的声明期校验（规范 §7.14）
+ * 非法上下文报一条诊断后清掉 is_static（或冲突性质修饰符），后续按既有路径检查不叠级联 */
+static void check_static_member_forms(struct mc_sema *s, struct mc_class *c)
+{
+    const char *cn = c->name ? c->name : "?";
+    for (struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind == MCN_OVERRIDE) {
+            struct mc_override *o = (struct mc_override *)m;
+            if (o->is_static) {
+                sema_err(s, m->loc, "'override' cannot be 'static' (static methods do not override "
+                                    "interface or base methods)");
+                o->is_static = 0;
+            }
+            continue;
+        }
+        if (m->kind != MCN_FIELD && m->kind != MCN_METHOD && m->kind != MCN_CONSTRUCTOR &&
+            m->kind != MCN_DESTRUCTOR && m->kind != MCN_TRANSFORM && m->kind != MCN_FROM &&
+            m->kind != MCN_ITERATION) continue;
+        struct mc_member *mm = (struct mc_member *)m;
+        if (!mm->is_static) continue;
+        switch (m->kind) {
+            case MCN_FIELD:
+                sema_err(s, m->loc, "static data fields are not supported yet: '%s.%s' must be an "
+                                    "instance field (only static methods are supported)",
+                         cn, mm->name ? mm->name : "?");
+                mm->is_static = 0;
+                break;
+            case MCN_CONSTRUCTOR:
+                sema_err(s, m->loc, "constructors cannot be 'static'");
+                mm->is_static = 0;
+                break;
+            case MCN_DESTRUCTOR:
+                sema_err(s, m->loc, "destructors cannot be 'static'");
+                mm->is_static = 0;
+                break;
+            case MCN_TRANSFORM:
+                sema_err(s, m->loc, "'static' cannot be applied to a 'transform' method");
+                mm->is_static = 0;
+                break;
+            case MCN_FROM:
+                sema_err(s, m->loc, "'static' cannot be applied to a 'from' method");
+                mm->is_static = 0;
+                break;
+            case MCN_ITERATION:
+                sema_err(s, m->loc, "'static' cannot be applied to an 'iteration' declaration");
+                mm->is_static = 0;
+                break;
+            case MCN_METHOD:
+                if (c->ckind == MCK_INTERFACE) {
+                    sema_err(s, m->loc, "static methods are not supported in interface '%s' yet "
+                                        "(only class, copy class and abstract class methods)", cn);
+                    mm->is_static = 0;
+                    break;
+                }
+                if (c->ckind == MCK_ENUM) {
+                    sema_err(s, m->loc, "static methods are not supported in enum '%s' yet "
+                                        "(only class, copy class and abstract class methods)", cn);
+                    mm->is_static = 0;
+                    break;
+                }
+                if (c->generics) {
+                    sema_err(s, m->loc, "static methods are not supported in generic class '%s' yet", cn);
+                    mm->is_static = 0;
+                    break;
+                }
+                if (mm->generics) {
+                    sema_err(s, m->loc, "static method '%s' cannot declare type parameters "
+                                        "(static methods cannot be generic)",
+                             mm->name ? mm->name : "?");
+                    mm->is_static = 0;
+                    break;
+                }
+                if (mm->is_final) {
+                    sema_err(s, m->loc, "static method '%s' cannot be 'final' (static methods are not virtual)",
+                             mm->name ? mm->name : "?");
+                    mm->is_final = 0;
+                }
+                if (mm->is_abstract || mm->abstract_explicit) {
+                    sema_err(s, m->loc, "static method '%s' cannot be 'abstract' (static methods are not virtual)",
+                             mm->name ? mm->name : "?");
+                    mm->is_abstract = 0;
+                    mm->abstract_explicit = 0;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+}
+
 static void check_class(struct mc_sema *s, struct mc_class *c)
 {
+    check_static_member_forms(s, c);
     /* 抽象方法的**自身**校验（check_abstract_impls 只看祖先链）：
      *   - 只有 `abstract class` 才能含抽象方法；普通类含抽象方法时实例化后虚表槽为 0，
      *     调用即 SIGSEGV（`class A { abstract m(); } A a = new A(); a.m();` ⇒ rc=139）

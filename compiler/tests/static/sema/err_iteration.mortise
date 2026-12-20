@@ -1,0 +1,3 @@
+package t;
+interface I { static iteration s32; }
+s32 main() { return 0; }

@@ -1,0 +1,2 @@
+sema error: line 6 col 20: class 'D' has no static method 'm'; static method 'm' is declared in base class 'B' and is not inherited — call 'B.m(...)'
+semantic check failed: 1 error(s)

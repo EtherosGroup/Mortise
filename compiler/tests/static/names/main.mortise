@@ -1,0 +1,13 @@
+package p;
+namespace app;
+import p.n::*;
+
+s32 main() {
+    s32 r = C.m();
+    r = r + n::C.m(1);
+    r = r + n.C.m(2);
+    r = r + n::C::m(3);
+    r = r + C::m();
+    if (r != 56) return 1;
+    return 0;
+}

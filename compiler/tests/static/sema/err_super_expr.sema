@@ -1,0 +1,2 @@
+sema error: line 4 col 35: 'super' is not available in a static method
+semantic check failed: 1 error(s)

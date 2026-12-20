@@ -16,7 +16,7 @@
 5. [命名空间](#5-命名空间)
 6. [函数](#6-函数)
 7. [类](#7-类)
-   - 7.1 类种类与声明 / 7.2 接口类 / 7.3 抽象类 / 7.4 枚举类 / 7.5 implements 与 override / 7.6 字段 / 7.7 实例成员访问 / 7.8 构造函数 / 7.9 析构函数 / 7.10 继承与 super() / 7.11 转换 from/transform / 7.12 迭代协议 / 7.13 方法/顶层函数重载
+   - 7.1 类种类与声明 / 7.2 接口类 / 7.3 抽象类 / 7.4 枚举类 / 7.5 implements 与 override / 7.6 字段 / 7.7 实例成员访问 / 7.8 构造函数 / 7.9 析构函数 / 7.10 继承与 super() / 7.11 转换 from/transform / 7.12 迭代协议 / 7.13 方法/顶层函数重载 / 7.14 静态方法
 8. [系统调用与服务](#8-系统调用与服务)
 9. [泛型](#9-泛型)
 10. [内存管理](#10-内存管理)
@@ -71,7 +71,7 @@ Mortise 是一门**编译型**、**静态类型**、**面向对象**的系统编
 
 - 由字母、数字、下划线组成，**不能以数字开头**。
 - **区分大小写**。
-- 不能与[保留字](#23-关键字)重名；**上下文关键字**（`from` / `transform` / `move` / `iteration` / `finally` / `in` / `require` / `asm`）可以作标识符（见[第 2.3 节](#23-关键字)）。
+- 不能与[保留字](#23-关键字)重名；**上下文关键字**（`from` / `transform` / `move` / `iteration` / `finally` / `in` / `require` / `asm` / `static`）可以作标识符（见[第 2.3 节](#23-关键字)）。
 
 ### 2.3 关键字
 
@@ -98,8 +98,9 @@ true  false  null  this  library  instance
 | `finally` | `try { ... } catch ... finally { ... }` 的 `finally` 子句（parser 按文本匹配） | 普通标识符 |
 | `in` | `foreach (T x in 集合)` 的 `in`（parser 按文本匹配） | 普通标识符 |
 | `asm` | 语句位置且其后（忽略空白/注释）紧跟 `{`：`asm { ... }` 内联汇编语句（§28） | 普通标识符（`asm` 变量/字段/函数名、`asm(...)` 内建调用） |
+| `static` | 类成员修饰符位置：`static <返回类型> <方法名>(...)`（可与其他成员修饰符 / 属性交错，§7.14） | 普通标识符（类型名、字段名、方法名、函数名、变量名） |
 
-- 声明形态由 parser 回滚判定：形态不符时按普通成员 / 表达式重新解析；因此 `s32 transform(s32 x)`（方法名）、`transform` / `from` / `iteration` 作返回类型 / 字段名 / 变量名 / 类名都是合法写法。`require` 只在泛型声明的类型参数表里是关键字，其它位置可作普通标识符。
+- 声明形态由 parser 回滚判定：形态不符时按普通成员 / 表达式重新解析；因此 `s32 transform(s32 x)`（方法名）、`transform` / `from` / `iteration` 作返回类型 / 字段名 / 变量名 / 类名都是合法写法，`static` 同样可作类型名 / 字段名 / 方法名 / 函数名 / 变量名（例：`class static { ... }`、`s32 static;`、`s32 static(s32 x) { ... }`）。`require` 只在泛型声明的类型参数表里是关键字，其它位置可作普通标识符。
 
 > 注：`self` 是权限级别修饰符（文件内可见），与 `this`（当前实例成员访问）不同，见[第 7.2 节](#72-字段)与[第 7.3 节](#73-实例成员访问)。<br>
 > `copy` 是类修饰符，声明**复制类型**（赋值=拷贝），见[第 10.4 节](#104-复制类型copy-类)。<br>
@@ -480,6 +481,7 @@ self char[]* text;   // 私有字段，仅本文件内可见
 
 - `this.xx`：访问**当前类**中的成员（字段或方法）。
 - `namespace.xx`：访问**同一 namespace** 下非 `self` 修饰的成员。
+- `C.m(...)`：调用类 `C` 的**静态方法**（见[第 7.14 节](#714-静态方法)）；静态方法只经类名调用，`obj.m(...)` 不匹配静态方法。
 
 ```mortise
 class Foo
@@ -759,6 +761,88 @@ s32 main() {
     return 0;
 }
 ```
+
+### 7.14 静态方法
+
+`static` 是**上下文关键字**（见[第 2.3 节](#23-关键字)）：只在类成员的修饰符位置按声明形态识别，其余位置是普通标识符。它不进入保留字表，不新增保留字，也不提升 edition。声明形如：
+
+```text
+[权限修饰符] [static] [性质修饰符] [#asm] <返回类型> <方法名>([入参]) { 方法体 }
+```
+
+`#asm`、权限修饰符与 `static` 可交错书写（`public static`、`static public`、`static #asm`、`#asm static`、`public #asm static` 均按同一成员解析）；权限修饰符 / 属性的其它规则与[第 7.6 节](#76-字段)、[第 7.13 节](#713-方法顶层函数重载)、[第 25 章](#25-asm-裸汇编函数)一致。
+
+**允许的对象与拒绝的组合**
+
+| 对象 / 组合 | 结果 |
+| --- | --- |
+| `class`、`copy class`、`abstract class` 的方法 | 允许 |
+| `interface`、`enum` 的方法 | 拒绝：`static methods are not supported in interface '<名>' yet` / `static methods are not supported in enum '<名>' yet` |
+| 字段（`static s32 v;`） | 拒绝：`static data fields are not supported yet: '<类>.<字段>' must be an instance field (only static methods are supported)`；静态数据不支持 |
+| 构造器、析构器 | 拒绝：`constructors cannot be 'static'` / `destructors cannot be 'static'` |
+| `transform`、`from`、`iteration` | 拒绝：`'static' cannot be applied to a 'transform' method` / `... 'from' ...` / `... an 'iteration' declaration` |
+| `override` | 拒绝：`'override' cannot be 'static' (static methods do not override interface or base methods)` |
+| `final`、`abstract` | 拒绝：`static method '<名>' cannot be 'final' (...)` / `... 'abstract' (...)` |
+| 泛型类里的静态方法 | 拒绝：`static methods are not supported in generic class '<名>' yet` |
+| 泛型静态方法（`static T f<T>()`） | 拒绝：`static method '<名>' cannot declare type parameters (static methods cannot be generic)` |
+| `#section` | 仍按既有规则拒绝（`#section` 只用于顶层函数与全局数据）；`#asm` 允许 |
+
+- 同类里**静态方法与实例方法（含 `override` 的实现名 / 接口方法名）同名一律禁止**，不区分签名：`duplicate member name '<名>' in class '<类>': a static method and an instance method cannot share a name (even with different parameter types)`。
+- 静态方法之间允许**重载**：同名、形参类型列表不同合法；同名同签名仍按重复方法拒绝（规则同[第 7.13 节](#713-方法顶层函数重载)）。
+
+**调用**
+
+```mortise
+C.m(args)                  // 类名.静态方法
+ns::C.m(args)              // 命名空间限定的类名 + 点号
+ns.C.m(args)               // 命名空间点号限定（每层都是命名空间）
+C::m(args)                 // :: 静态访问
+ns::C::m(args)             // 命名空间 + :: 静态访问
+```
+
+- 类名引用先按普通作用域规则解析：局部变量 / 形参 / 全局值遮蔽类名时，`C.m(...)` 按实例调用路径解析（局部优先）；`::` 限定路径按命名空间规则解析，忽略局部值遮蔽。
+- 类符号上**只匹配静态方法**；枚举常量 `E.CONST` / `ns::E.CONST` 仍优先按枚举常量解析。
+- 重载解析沿用[第 7.13 节](#713-方法顶层函数重载)的精确 / 兼容 / 变参三期；候选只来自声明类的静态方法（不沿父类链收集）。静态方法不是泛型方法，写类型实参报 `static method '<名>' of class '<类>' is not generic (remove the type arguments)`。
+- `obj.m(...)` 不匹配静态方法：`method '<名>' of class '<类>' is static; call it on the class: '<类>.<名>(...)'`。
+- `C.m(...)` 而类里只有同名实例成员：`class '<类>' has no static method '<名>'; '<名>' is an instance method — call it on an instance (e.g. 'obj.<名>(...)')`。
+- 静态方法必须调用：`C.m` / `C::m` 作值使用报 `static method '<名>' of class '<类>' must be called on the class: '<类>.<名>(...)'`。
+- 裸标识符不解析静态方法（`h()` 只查顶层函数 / 局部值）：同类有静态 `h` 时报 `static method 'h' of class '<类>' must be called on the class: '<类>.h(...)'`。
+- `C.v` 而 `v` 是实例字段 / 实例方法：`'<类>.<名>' — '<类>' is a class, not a value; '<名>' is an instance member of class '<类>' — access it through an instance`；类里没有该静态方法时报 `class '<类>' has no static method '<名>'`。静态数据不存在。
+- **继承**：v1 不继承静态方法。`Sub.m()` 而静态 `m` 声明在 `Base`：`class 'Sub' has no static method 'm'; static method 'm' is declared in base class 'Base' and is not inherited — call 'Base.m(...)'`。静态方法不参与虚表、`override` 与抽象方法。
+- 静态方法调用不受实例调用限制（无需实例）；仍按声明处可见性检查：`private static` 按同 namespace、`self static` 按同文件，跨文件不可见时报 `static method '<名>' of class '<类>' is not accessible from this file (...)`。
+
+**方法体语义**
+
+- 静态方法体内**没有 `this`、没有 `super`**：使用报 `'this' is not available in a static method (access an instance through an object)` / `'super' is not available in a static method` / `'super(...)' is not available in a static method`。
+- 没有隐式实例成员：裸字段名不解析为当前类的实例字段（按普通作用域继续找局部 / 顶层 / 全局）；读或写裸实例字段报 `instance field '<名>' of class '<类>' is not available in a static method; access it through an object`。
+- 实例字段 / 实例方法经**显式对象表达式**访问：`C c = new C(...); c.x; c.m();`。当前类上下文保留：静态方法内 `new C` 后按同类规则访问 `private` / `self` 实例成员与静态成员仍合法。
+- 可调用顶层函数、访问 `global` 数据、调用其他静态方法（写 `C.helper()`；裸 `helper()` 不解析）、使用局部变量 / 形参 / `new` / 异常 / 控制流等常规语句。
+- 静态方法可递归（`C.fact(n - 1)`）；可以返回拥有类对象（`return new C(...)`），所有权按普通函数返回值处理。
+
+**码生与元数据**
+
+- 静态方法编译为**普通全局函数**：无隐藏 `this`，参数按 SysV 从 `rdi` / `xmm0` 起；符号沿用实例方法的 mangle 与签名键：`<类符号>_<方法名><签名键>`（如 `demo$stat$statlib$C_add$s32$s32`）。同名静态 / 实例禁止，符号不与实例方法冲突。
+- 调用点是普通直接 `call`；对象布局、虚表、构造 / 析构、调用约定与 ABI 不变。静态方法不占虚表槽，不进入 `vtb` 槽数。
+- `#asm` 静态方法按裸汇编函数发射：无序言 / 尾声 / `this`，同样无隐藏 `rdi`，参数按 SysV 从 `rdi` 起，符号同静态方法规则。
+- 库元数据新增**增量行类型** `smth`（ABI 仍为 5；旧读取器忽略未知行，见[第 15.4.4 节](#1544-mortise-元数据内容)与[第 18.5 节](#185-元数据-abi)）：
+
+```text
+smth <类> <名字> <符号> <返回类型> <形参个数> <可见性> <签名键> [<形参类型>...]
+```
+
+  `mth` 行与既有 `kind` 保持不变（静态方法不写 `mth`）；`cls` 的 `nmethod` 统计本类全部方法类成员（含静态方法）。形参类型内联在同一行（不跟 `param` 行）；可变参数写成 `...<元素类型>`。
+- `--lib` 消费方从类符号解析 `C.m()`（重载、可见性、跨库调用运行）；静态方法符号在对象 / 共享库中全局可见，并被 `ext` 记录。库单元 `--obj` / `--shared` 元数据包含 `smth` 行；应用单元 `--emit` / `--elf` 自动包含静态方法定义。
+- `--gc`：静态调用边保留被调静态方法并保留声明类（类从未实例化也可调用）；静态方法不因未实例化被裁；未使用的 `private static` 按既有 `private` 方法规则裁剪，并在 `--warnings` 下报 `private method '<类>.<名>' is never used`。
+
+**当前限制**
+
+- 仅静态方法；没有静态字段 / 静态数据，没有静态构造器 / 析构器 / 转换 / 迭代协议。
+- 静态方法不继承、不可覆写、不抽象、不占虚表、不参与接口契约；`Sub.m()` 只查 `Sub` 自己声明的静态方法。
+- 泛型类内不能声明静态方法，静态方法自身不能带类型参数。
+- 静态方法不是一等值（不能取函数地址 / 作为回调传递）；回调位置仍用顶层函数。
+- `#section` 不适用于方法（含静态方法）。
+- `smth` 行形参内联，受元数据单行长度上限约束（读取方 1024 字节，与 `mth` / `fn` 同一规则）；超长静态签名需拆分或缩短类型名。
+- 自持原型（`compiler/selfhost/`）尚未支持静态方法，见 [docs/13](docs/13-自持编译路线图.md)。
 
 ---
 
@@ -1077,8 +1161,8 @@ finally
 
 ### 13.2 成员访问
 
-- `.`：实例成员访问。
-- `::`：namespace / 静态成员访问。
+- `.`：实例成员访问；类名后的 `.` 访问静态方法（`C.m(...)`，见[第 7.14 节](#714-静态方法)）。
+- `::`：namespace / 枚举常量 / 类名静态成员访问（`ns::f(...)`、`ns::C.m(...)`、`C::m(...)`）。
 - `this.xx`：访问当前类中的成员。
 - `namespace.xx`：访问同一 namespace 下非 `self` 修饰的成员。
 
@@ -1086,6 +1170,7 @@ finally
 this.count = 0;              // 当前实例成员
 widget.setTitle("demo");      // 实例方法
 draw::refresh(widget);        // namespace 成员
+s64 t = Clock::now();         // 类静态方法（等价写法：Clock.now()）
 ```
 
 ### 13.3 对象创建
@@ -1377,6 +1462,17 @@ mth <类> <kind> <名字> <槽号> <符号> <返回类型> <形参个数> <可�
 
 第 9 字段 `<签名键>` 对 `method` / `abstract` / `ctor` 必填，对 `dtor` / `transform` / `from` 写 `-`（这里的 `from` 是**元数据 kind 名**，属 ABI 字段，与用户语法关键字同名）；ABI 2 起缺该字段的 `method` / `abstract` / `ctor` 条目被拒绝加载（ABI 5 仍强制，见[第 15.4.6 节](#1546-版本与更新)）。
 
+**静态方法条目（ABI 5 增量行）**：
+
+```text
+smth <类> <名字> <符号> <返回类型> <形参个数> <可见性> <签名键> [<形参类型>...]
+```
+
+- `smth` 是**新增行类型**，`mth` 行与既有 `kind`（`method` / `abstract` / `ctor` / `dtor` / `transform` / `from`）保持不变；静态方法不写 `mth`、不占虚表槽（`vtb` 槽数不变），`<符号>` 沿用 `<类符号>_<方法名><签名键>`。`cls` 的 `nmethod` 统计全部方法类成员（含静态方法）。
+- 形参类型**内联在同一行**（不跟 `param` 行，避免旧读取器把未知行后的子行挂到前一条方法上）；可变参数写成 `...<元素类型>`（如 `...s32`）。
+- 读取方对未知行（含旧读取器对 `smth`）整行忽略；因此 ABI 保持 **5**，不升 6。新读取方校验类存在、签名键、形参类型、静态与实例同名冲突与静态重复签名。
+- `--lib` 消费方按 `smth` 解析 `C.m(...)`（重载 / 可见性 / 跨库调用）；静态方法符号在对象 / 共享库中为全局符号，被引用时进入 `ext`。库单元 `--obj` / `--shared` 元数据包含 `smth`；应用单元 `--emit` / `--elf` 自动含定义。
+
 **顶层函数条目**：`fn <符号> <可见性> <包> <命名空间> <名字> <返回类型> <形参个数> [param…]`。同一重载集合的每个函数各写一条 `fn` 行，符号带签名键（如 `demo$math$print$s32`、文件局部 `app$f$0`）；读取侧把同 `(包, 命名空间, 名字)` 的多条 `fn` 当作重载候选。`fn` 行只列有 namespace 的可 import 函数；`export` 函数的简单符号另由 `exp` 行列出（ABI 4 起）。
 
 **全局数据条目（ABI 5：类型串带 `volatile:` 前缀）**：
@@ -1551,7 +1647,7 @@ final class String
 - **类布局**：字段顺序、大小、对齐或对象头改变
 - **虚表契约**：槽号分配、槽内容或接口分派规则改变
 
-- 只新增可选字段、只新增行类型等向后兼容扩展不提升 ABI
+- 只新增可选字段、只新增行类型等向后兼容扩展不提升 ABI（静态方法 `smth` 为 ABI 5 增量行；读取器忽略未知行，`mth` 行与既有 `kind` 不变）
 - 编译器读取 ABI 不符的 `.lib` 时明确拒绝加载，不做版本猜测或降级解析；当前文案：`unsupported metadata ABI version ('<库 ABI>', this compiler speaks 5)`
 - 库头 `MORTISE <abi> <arch> <endian>` 与 `--version` 的 `abi` 行同源；ABI 不同的库与消费者不得混用
 - 库元数据的加载与核对见[第 15.4.6 节](#1546-版本与更新)

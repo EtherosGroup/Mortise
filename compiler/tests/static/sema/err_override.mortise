@@ -1,0 +1,4 @@
+package t;
+interface I { s32 f(); }
+class C implements I { static override I::f s32 f() { return 1; } }
+s32 main() { return 0; }

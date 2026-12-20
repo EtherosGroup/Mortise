@@ -1,0 +1,6 @@
+package t;
+class C {
+    public s32 x;
+    public static void f() { x = 1; }
+}
+s32 main() { return 0; }

@@ -1233,6 +1233,11 @@ static int class_is_kept(const struct mc_class *c, const char *entry_file,
 {
     const char *own = c->base.src_file;
     if (c->base.is_external || !c->name || strchr(c->name, '$')) return 1;
+    /* 静态调用边保留声明类（即使类从未实例化）：sema 已在解析 `C.m()` 时标记静态方法 used */
+    for (const struct mc_node *m = c->members; m; m = m->next)
+        if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_static &&
+            ((const struct mc_member *)m)->used)
+            return 1;
     if (!own || (entry_file && strcmp(own, entry_file) == 0)) return 1;
     for (int i = 0; i < nlive; i++)
         if (strcmp(live_files[i], own) == 0) return 1;

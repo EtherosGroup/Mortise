@@ -1,0 +1,4 @@
+package demo.app;
+import demo.stat.statlib::*;
+
+s32 main() { return C.secret(); }

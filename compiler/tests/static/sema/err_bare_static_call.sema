@@ -1,0 +1,2 @@
+sema error: line 4 col 35: static method 'h' of class 'C' must be called on the class: 'C.h(...)'
+semantic check failed: 1 error(s)

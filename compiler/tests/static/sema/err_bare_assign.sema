@@ -1,0 +1,2 @@
+sema error: line 4 col 29: instance field 'x' of class 'C' is not available in a static method; access it through an object
+semantic check failed: 1 error(s)

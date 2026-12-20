@@ -1,0 +1,2 @@
+sema error: line 2 col 10: static data fields are not supported yet: 'C.v' must be an instance field (only static methods are supported)
+semantic check failed: 1 error(s)

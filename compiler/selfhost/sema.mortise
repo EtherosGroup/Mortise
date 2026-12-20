@@ -10396,6 +10396,17 @@ class Sema {
                         if (cn.s1 == null) { return null; }
                         return this.mkPrimary(cn.s1);
                     }
+                    MemberHit hv = this.findMember(cn, name, 0);
+                    if (hv.found) {
+                        Out ov = new Out(200);
+                        ov.putLit("'"); ov.putStr(obj.s1); ov.putLit("."); ov.putStr(name);
+                        ov.putLit("' — '"); ov.putStr(obj.s1);
+                        ov.putLit("' is a class, not a value; '"); ov.putStr(name);
+                        ov.putLit("' is an instance member of class '"); ov.putStr(obj.s1);
+                        ov.putLit("' — access it through an instance");
+                        this.report(m.ln, m.cl, ov.toStr());
+                        return null;
+                    }
                     this.reportClassStatic(obj.s1, name, m.ln, m.cl);
                     return null;
                 }
@@ -16201,16 +16212,37 @@ class Sema {
                 } else if (!this.localHas(qns)) {
                     s32 di = this.findTop(qns);
                     if (di >= 0 && this.decls.items[di].kind == kDkClass()) {
+                        Decl& cds = this.decls.items[di];
+                        Node* cnp = cds.node;
                         Out o = new Out(192);
-                        o.putLit("'");
-                        o.putStr(qns);
-                        o.putLit("::");
-                        if (n.s1 != null) { o.putStr(n.s1); }
-                        o.putLit("' — '");
-                        o.putStr(qns);
-                        o.putLit("' is a class, not a namespace; class static members are not supported (call '");
-                        if (n.s1 != null) { o.putStr(n.s1); }
-                        o.putLit("' on an instance, or define a top-level function)");
+                        MemberHit chm = new MemberHit();
+                        bool chfound = false;
+                        bool chmeth = false;
+                        if (cnp != null) {
+                            Node& cns = *cnp;
+                            chm = this.findMember(cns, n.s1, 0);
+                            chfound = chm.found;
+                            chmeth = chm.isMethod;
+                        }
+                        if (chfound && chmeth) {
+                            o.putLit("class '"); o.putStr(qns);
+                            o.putLit("' has no static method '"); o.putStr(n.s1);
+                            o.putLit("'; '"); o.putStr(n.s1);
+                            o.putLit("' is an instance method — call it on an instance (e.g. 'obj.");
+                            o.putStr(n.s1);
+                            o.putLit("(...)')");
+                        } else if (chfound) {
+                            o.putLit("'"); o.putStr(qns); o.putLit("::"); o.putStr(n.s1);
+                            o.putLit("' — '"); o.putStr(qns);
+                            o.putLit("' is a class, not a namespace; '"); o.putStr(n.s1);
+                            o.putLit("' is an instance member of class '"); o.putStr(qns);
+                            o.putLit("' — access it through an instance");
+                        } else {
+                            o.putLit("'"); o.putStr(qns); o.putLit("::"); o.putStr(n.s1);
+                            o.putLit("' — '"); o.putStr(qns);
+                            o.putLit("' is a class, not a namespace; class '"); o.putStr(qns);
+                            o.putLit("' has no static method '"); o.putStr(n.s1); o.putLit("'");
+                        }
                         this.report(n.ln, n.cl, o.toStr());
                         return null;
                     }

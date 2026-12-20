@@ -1,0 +1,10 @@
+package t;
+
+class C {
+    private static s32 dead() { return 1; }
+    private static s32 used() { return 2; }
+    public static s32 pub_dead() { return 3; }
+    public static s32 call() { return C.used(); }
+}
+
+s32 main() { return C.call(); }

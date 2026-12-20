@@ -1,0 +1,2 @@
+sema error: line 7 col 11: method 'm' of class 'C' is static; call it on the class: 'C.m(...)'
+semantic check failed: 1 error(s)

@@ -1,0 +1,2 @@
+sema error: line 4 col 35: 'this' is not available in a static method (access an instance through an object)
+semantic check failed: 1 error(s)

@@ -1,0 +1,2 @@
+sema error: line 2 col 10: constructors cannot be 'static'
+semantic check failed: 1 error(s)

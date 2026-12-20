@@ -1,0 +1,2 @@
+sema error: line 2 col 10: 'static' cannot be applied to a 'from' method
+semantic check failed: 1 error(s)

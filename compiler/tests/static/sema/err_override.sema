@@ -1,0 +1,2 @@
+sema error: line 3 col 23: 'override' cannot be 'static' (static methods do not override interface or base methods)
+semantic check failed: 1 error(s)

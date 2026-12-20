@@ -1,0 +1,2 @@
+sema error: line 2 col 12: static methods are not supported in enum 'E' yet (only class, copy class and abstract class methods)
+semantic check failed: 1 error(s)
