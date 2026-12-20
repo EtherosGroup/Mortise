@@ -28,12 +28,15 @@ DOCS = os.path.join(os.path.dirname(ROOT), "docs")
 # （selfhost-*.py）的开关：--mode / --impl-icf / --impl-opt / --all-supported / --only /
 # --dump / --summary（libmeta 原型模式）；--default（selfhost-obj-diff.py）；
 # --corpus / --allow-oracle-weak-ub（selfhost-shared-diff.py、selfhost-debug-diff.py）；
-# --quick / --full / --jobs / --only / --list（selfhost-all.sh 统一回归入口）
+# --quick / --full / --jobs / --only / --list（selfhost-all.sh 统一回归入口）；
+# --features / --variant / --limit / --oracle / --selfhost / --json（selfhost-selfcompile.py
+# 阶段 D 就绪度探针；--inventory / --only / --stdlib / --timeout / --keep 已在上面或为主编译器选项）
 TOOL_FLAGS = {"--two-paths", "--report", "--deep", "--count", "--seed", "--keep", "--jobs", "--timeout",
               "--harness", "--asan", "--base", "--check-only", "--dead", "--help", "--library",
               "--impl", "--inventory", "--mode", "--impl-icf", "--impl-opt", "--all-supported",
               "--only", "--dump", "--summary", "--default", "--corpus", "--allow-oracle-weak-ub",
-              "--quick", "--full", "--list"}
+              "--quick", "--full", "--list", "--features", "--variant", "--limit", "--oracle",
+              "--selfhost", "--json"}
 
 
 def read(p):
