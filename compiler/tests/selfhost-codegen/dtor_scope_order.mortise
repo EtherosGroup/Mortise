@@ -1,0 +1,19 @@
+/* 析构器：块作用域的拥有型局部对象按声明逆序析构，块退出即触发 */
+global s32 g = 0;
+class Res {
+    public s32 v;
+    public Res(s32 x) { this.v = x; }
+    public ~Res() { g = g * 10 + this.v; }
+}
+s32 main() {
+    {
+        Res a = new Res(1);
+        Res b = new Res(2);
+    }
+    if (g != 21) return 1;
+    {
+        Res c = new Res(3);
+    }
+    if (g != 213) return 2;
+    return 0;
+}

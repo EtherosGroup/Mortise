@@ -1,0 +1,11 @@
+class Pt {
+    self s32 x;
+    Pt(s32 v) { this.x = v; }
+}
+s32 main(char** args) {
+    /* p 在块内 `new`（拥有块），出块自动 __free → 块归还空闲链表 */
+    { Pt p = new Pt(5); }
+    Pt q = new Pt(9);       /* 复用 p 释放的块；构造器重写 this.x=9 */
+    Pt r = new Pt(3);
+    return q.x + r.x;       /* 9 + 3 = 12（复用不被污染） */
+}

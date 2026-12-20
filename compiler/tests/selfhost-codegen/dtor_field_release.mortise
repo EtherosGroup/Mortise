@@ -1,0 +1,19 @@
+/* 析构链与拥有字段：对象析构先执行自身 dtor，再释放字段（字段对象的动态 drop 触发其 dtor） */
+global s32 g = 0;
+class Inner {
+    public s32 v;
+    public Inner(s32 x) { this.v = x; }
+    public ~Inner() { g = g * 10 + 1; }
+}
+class Outer {
+    public Inner in;
+    public Outer(Inner i) { this.in = i; }
+    public ~Outer() { g = g * 10 + 2; }
+}
+s32 main() {
+    {
+        Outer o = new Outer(new Inner(5));
+    }
+    if (g != 21) return 1;
+    return 0;
+}

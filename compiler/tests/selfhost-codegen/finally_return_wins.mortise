@@ -1,0 +1,4 @@
+/* doc 04 §4.7.4（表外补充，实测行为）：finally 体自带 return ⇒ 它**覆盖** try 的返回值 */
+package demo.finr2;
+s32 f() { try { return 1; } finally { return 2; } }
+s32 main(char** args) { return f(); }

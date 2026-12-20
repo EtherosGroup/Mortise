@@ -1,0 +1,18 @@
+/* 字段初始化式 + 重载构造器：每个构造器都先跑字段初始化式，再跑自己的体 */
+class C {
+    public s32 a = 5;
+    public s32 b;
+    public s32 tag;
+    C() { this.b = 0; this.tag = 1; }
+    C(s32 x) { this.b = x; this.tag = 2; }
+    C(s32 x, s32 y) { this.b = x + y; this.tag = 3; }
+}
+s32 main() {
+    C c0 = new C();
+    if (c0.a != 5 || c0.b != 0 || c0.tag != 1) return 21;
+    C c1 = new C(9);
+    if (c1.a != 5 || c1.b != 9 || c1.tag != 2) return 22;
+    C c2 = new C(3, 4);
+    if (c2.a != 5 || c2.b != 7 || c2.tag != 3) return 23;
+    return c0.tag * 100 + c1.tag * 10 + c2.tag;   /* 100 + 20 + 3 = 123 */
+}

@@ -1,0 +1,27 @@
+/* 同一分析也要下钻到 try / catch / finally：三种体内各自声明局部数组并移入字段
+ * 覆盖 ast.c 的 MCN_TRY（try 体 / 各 catch / finally 体）分支 */
+package doc.cg;
+
+class Box { public s32[] buf; public Box(s32 n) { this.buf = new s32[n]; } }
+
+s32 f(s32 k) {
+    try {
+        Box b = new Box(k + 1);
+        b.buf = new s32[k + 2];
+        throw 1;
+    } catch (s32 e) {
+        s32[] u = new s32[k + 3];
+        u[0] = e;
+        s32 got = u[0];
+        Box c = new Box(k + 4);
+        c.buf = u;
+        return got;
+    } finally {
+        s32[] w = new s32[k + 5];
+        w[0] = 1;
+        Box d = new Box(k + 6);
+        d.buf = w;
+    }
+}
+
+s32 main(char** args) { return f(0); }   /* catch 里 got = 1 */

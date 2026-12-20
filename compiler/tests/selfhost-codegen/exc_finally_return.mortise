@@ -1,0 +1,12 @@
+/* 回归：`return` 穿过 try/finally 时 finally 必须执行（规范：无论如何都执行）
+ * 用数组形参（借用视图）作为可观测副作用：返回 5，同时 a[0] 被 finally 改成 10 */
+s32 f(s32[] a) {
+    try { return 5; } finally { a[0] = a[0] + 10; }
+    return 0;
+}
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    s32 r = f(a);
+    return r + a[0];   /* 5 + 10 = 15；若 finally 未执行则 5 */
+}

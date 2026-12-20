@@ -1,0 +1,21 @@
+/* 数组所有权分析（sema/codegen 共用的 find_local_decl）必须能下钻到 switch/case：
+ * 局部数组在 case 体里声明、并被赋给类字段；覆盖 ast.c 的 MCN_SWITCH / MCN_CASE 分支 */
+package doc.cg;
+
+class Box { public s32[] buf; public Box(s32 n) { this.buf = new s32[n]; } }
+
+s32 f(s32 k) {
+    switch (k) {
+    case 0: {
+        s32[] t = new s32[k + 2];
+        t[0] = 5;
+        s32 got = t[0];
+        Box b = new Box(k + 1);
+        b.buf = t;            /* 所有权移入字段：分析需在 case 体内找到 t */
+        return got;
+    }
+    }
+    return 0;
+}
+
+s32 main(char** args) { return f(0); }   /* 5 */

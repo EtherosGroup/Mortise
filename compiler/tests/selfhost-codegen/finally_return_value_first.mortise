@@ -1,0 +1,9 @@
+/* doc 04 §4.7.4：在 try/catch 内 return ⇒ 执行 finally；**返回值先求值**，再执行 finally
+ * 回归：finally 里改掉被返回表达式所读的对象字段 ⇒ 仍须返回【旧】值 */
+package demo.finr1;
+class Box { self s32 v; Box(s32 x) { this.v = x; } }
+s32 f() {
+    Box b = new Box(5);
+    try { return b.v; } finally { b.v = 99; }
+}
+s32 main(char** args) { return f(); }

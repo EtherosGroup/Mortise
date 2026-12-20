@@ -1,0 +1,14 @@
+class Res {
+    self s32[] p;
+    Res(s32[] t) { this.p = t; }
+    ~Res() { this.p[0] = this.p[0] * 10 + 1; }
+}
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        Res x = new Res(a);
+        Res y = x;          /* move：x 的所有权转移到 y，x 槽位置 0（不析构） */
+    }                       /* 出作用域只析构 y 一次 → a[0]=1；x 若也析构则 11 */
+    return a[0];
+}

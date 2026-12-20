@@ -1,0 +1,19 @@
+class Ex {
+    self s32[] p;
+    Ex(s32[] t) { this.p = t; }
+    ~Ex() { this.p[0] = this.p[0] + 1; }
+}
+/* 回归：`throw <变量>` 把该变量的所有权**移出**给异常（抛出方槽位置 0）
+ * 旧实现不移出 → 回绕时 try 块清理又析构一次 + catch 变量再析构 → 重复析构 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        try {
+            Ex x = new Ex(a);
+            throw x;              /* x 移出 → 归异常/catch 变量所有 */
+        } catch (Ex e) {
+        }                          /* 恰好析构一次 */
+    }
+    return a[0];   /* 1＝恰好一次；2＝重复析构（x 未移出） */
+}

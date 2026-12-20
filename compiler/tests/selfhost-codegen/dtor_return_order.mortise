@@ -1,0 +1,17 @@
+/* return 路径析构：返回值先求值存槽，拥有型局部在返回前析构 */
+global s32 g = 0;
+class Res {
+    public s32 v;
+    public Res(s32 x) { this.v = x; }
+    public ~Res() { g = g * 10 + this.v; }
+}
+s32 helper() {
+    Res r = new Res(5);
+    return 42;
+}
+s32 main() {
+    s32 x = helper();
+    if (g != 5) return 1;
+    if (x != 42) return 2;
+    return 0;
+}

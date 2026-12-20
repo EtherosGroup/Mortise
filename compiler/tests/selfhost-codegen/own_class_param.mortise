@@ -1,0 +1,16 @@
+class Res {
+    self s32[] p;
+    Res(s32[] t) { this.p = t; }
+    ~Res() { this.p[0] = this.p[0] * 10 + 1; }
+}
+void bump(Res r) {   /* 按值接收所有权：函数内拥有并析构（恰好一次） */
+}
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        Res x = new Res(a);
+        bump(x);          /* move x → 形参 r；置 0 x 槽位避免重复析构 */
+    }
+    return a[0];          /* 恰好一次 ~Res(r) → 1；x 若也被析构则 11 */
+}

@@ -1,0 +1,19 @@
+/* throw C; 选中 C 的**无参**构造器（重载后按实参解析，而非永远取第一个） */
+class Ex {
+    self s32 code;
+    Ex(s32 c) { this.code = c; }
+    Ex() { this.code = 7; }
+}
+s32 main() {
+    try {
+        throw Ex;                     /* 裸类型名 → 无参构造器 */
+    } catch (Ex e) {
+        if (e.code != 7) return 21;
+    }
+    try {
+        throw Ex(3);                  /* 实参 → Ex(s32) */
+    } catch (Ex e) {
+        if (e.code != 3) return 22;
+    }
+    return 0;
+}

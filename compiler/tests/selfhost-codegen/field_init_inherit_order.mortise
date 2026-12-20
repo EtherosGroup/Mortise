@@ -1,0 +1,23 @@
+/* 字段初始化顺序：父构造器经隐式 super() 先跑（父字段初始化 → 父构造器体），再子字段初始化与子构造器体；无构造器类合成无参构造器承接字段初始化 */
+global s32 g = 0;
+s32 mark(s32 v) { g = g * 10 + v; return v; }
+class Base {
+    public s32 a = mark(1);
+    public Base() { mark(2); }
+}
+class Derived extends Base {
+    public s32 b = mark(3);
+    public Derived() { mark(4); }
+}
+class Plain {
+    public s32 x = mark(5);
+}
+s32 main() {
+    Derived d = new Derived();
+    if (d.a != 1 || d.b != 3) return 1;
+    if (g != 1234) return 2;
+    Plain p = new Plain();
+    if (p.x != 5) return 3;
+    if (g != 12345) return 4;
+    return 0;
+}

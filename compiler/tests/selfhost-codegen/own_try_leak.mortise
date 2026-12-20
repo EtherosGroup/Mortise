@@ -1,0 +1,18 @@
+class Res {
+    self s32[] p;
+    Res(s32[] t) { this.p = t; }
+    ~Res() { this.p[0] = this.p[0] + 100; }
+}
+/* 回归：try 体内 new 的拥有对象在 throw 回绕时必须被析构（异常路径资源释放）
+ * 若泄漏，析构副作用（this.p[0]+=100）不会执行 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 1;
+    try {
+        Res x = new Res(a);   /* try 作用域拥有的对象 */
+        throw 42;
+    } catch (s32 e) {
+        /* 异常回绕应在此析构 x → dtor 把 a[0] 变为 101 */
+    }
+    return a[0];   /* 101 = 已析构；1 = 泄漏 */
+}

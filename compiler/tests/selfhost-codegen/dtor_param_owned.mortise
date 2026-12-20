@@ -1,0 +1,14 @@
+/* 拥有型形参：按值接收所有权，被调方退出时析构恰好一次 */
+global s32 g = 0;
+class Res {
+    public s32 v;
+    public Res(s32 x) { this.v = x; }
+    public ~Res() { g = g * 10 + this.v; }
+}
+void take(Res r) { }
+s32 main() {
+    Res a = new Res(7);
+    take(a);
+    if (g != 7) return 1;
+    return 0;
+}

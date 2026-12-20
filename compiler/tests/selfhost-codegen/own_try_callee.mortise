@@ -1,0 +1,21 @@
+class R {
+    self s32[] p;
+    R(s32[] t) { this.p = t; }
+    ~R() { this.p[0] = this.p[0] + 50; }
+}
+/* 回归：中间被调用方（无 try）函数拥有的对象，在异常穿过它回绕到外层 try 时，
+ * 必须由函数级清理帧析构（异常路径资源释放，修复「被调用方泄漏」） */
+void callee(s32[] a) {
+    R r = new R(a);   /* callee 函数作用域拥有；回绕时应析构（dtor 改 a[0]） */
+    throw 7;
+}
+s32 main(char** args) {
+    s32[] a = new s32[1];   /* a 借给 callee，仍由 main 拥有 */
+    a[0] = 1;
+    try {
+        callee(a);
+    } catch (s32 e) {
+        /* callee 的 r 应已在回绕中析构 → a[0] 已 +50 */
+    }
+    return a[0];   /* 51 = 已析构；1 = 泄漏 */
+}

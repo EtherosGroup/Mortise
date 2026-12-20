@@ -1,0 +1,14 @@
+/* 异常**继承**：子类异常被父类 handler 捕获（`__exc_matches` 按 is-a 判定） */
+package doc.cg;
+
+class BaseErr { public s32 code; public BaseErr(s32 c) { this.code = c; } }
+class DerivedErr extends BaseErr { public DerivedErr() { super(9); } }
+
+s32 main() {
+    try {
+        throw new DerivedErr();
+    } catch (BaseErr e) {
+        return e.code;   /* 9 */
+    }
+    return 0;
+}

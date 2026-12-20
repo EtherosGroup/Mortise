@@ -1,0 +1,35 @@
+/* 字段初始化式（规范未定义该语法）：实现此前只做类型检查、**不求值**（字段静默保持 0）
+ * 现在把它落成构造器体开头的 `this.<字段> = <初值>;`：
+ *   - 有构造器的类：插进每个构造器体（连显式 super(...) 之前）
+ *   - 没有构造器的类：合成一个 public 无参构造器承接，`new D` 也走构造器
+ * 走既有赋值路径 → 拥有数组的掩码位、所有权转移、类型检查都由既有逻辑负责 */
+s32[] make4() { s32 k = 4; return new s32[k]; }   /* 运行时长度 → 堆数组 */
+
+class C {
+    public s32 x = 5;
+    public s32[] buf = make4();
+    public C() { this.x = this.x + 1; }        /* 构造器体在初始化之后执行 */
+}
+
+class D { public s32 y = 9; }                   /* 没有构造器 → 合成无参构造器 */
+
+class Base { public s32 b = 2; public Base() { } }
+class Derived extends Base { public s32 d = 3; }  /* 父类初始化式经隐式 super() 生效 */
+
+s32 main() {
+    C c = new C();
+    if (c.x != 6) return 1;                     /* 5 + 1 */
+    if (c.buf[0] != 0) return 2;
+    D d = new D;
+    if (d.y != 9) return 3;
+    Derived v = new Derived;
+    if (v.b != 2 || v.d != 3) return 4;
+
+    s32 i = 0;
+    while (i < 20000) {                         /* 初始化式接管的堆数组要释放（掩码位跟上） */
+        C t = new C();
+        if (t.x != 6) return 5;
+        i = i + 1;
+    }
+    return 7;
+}

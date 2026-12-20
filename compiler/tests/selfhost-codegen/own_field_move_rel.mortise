@@ -1,0 +1,11 @@
+class Inner { self s32[] p; Inner(s32[] t){ this.p=t; } ~Inner(){ this.p[0] = this.p[0] + 1; } }
+class W { self Inner inner; W(Inner v){ this.inner = v; } }   /* v 经 move 进字段 */
+s32 main(char** args){
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        Inner in = new Inner(a);
+        W w = new W(in);        /* in move 进 w.inner（w 拥有） */
+    }                           /* 销毁 w → 胶水释放 w.inner 一次（~Inner → a[0]+1） */
+    return a[0];                /* 1＝恰好释放一次；0＝泄漏；>1＝重复释放 */
+}

@@ -1,0 +1,18 @@
+/* 析构链：本类析构先于父类析构，动态 drop 自带整条链 */
+global s32 g = 0;
+class Base {
+    public s32 v;
+    public Base(s32 x) { this.v = x; }
+    public ~Base() { g = g * 10 + 1; }
+}
+class Child extends Base {
+    public Child(s32 x) { super(x); }
+    public ~Child() { g = g * 10 + 2; }
+}
+s32 main() {
+    {
+        Child c = new Child(3);
+    }
+    if (g != 21) return 1;
+    return 0;
+}

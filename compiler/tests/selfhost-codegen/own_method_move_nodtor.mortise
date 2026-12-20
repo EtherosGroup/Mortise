@@ -1,0 +1,20 @@
+class X {
+    self s32 v;
+    X(s32 x) { this.v = x; }
+}
+class W {
+    self X f;
+    W(X x) { this.f = x; }
+    void set(X v) { this.f = v; }     /* 方法形参按值接收所有权 → move 进字段 */
+}
+/* 回归：经**方法形参**把无析构拥有类 move 进字段时，字段必须真正拥有该对象
+ * （旧的「形参只在带析构类时 owning」会让字段掩码位不置位 → 悬空字段） */
+s32 main(char** args) {
+    W w = new W(new X(1));
+    {
+        X in = new X(7);
+        w.set(in);            /* in move 进 w.f（经方法形参 v） */
+    }                          /* in 槽已置 0：不释放；对象归 w.f 所有 */
+    X other = new X(99);       /* 若 in 被提前释放，此对象复用该块 → w.f.v 被污染 */
+    return w.f.v;              /* 7＝字段真正拥有；99＝悬空 */
+}

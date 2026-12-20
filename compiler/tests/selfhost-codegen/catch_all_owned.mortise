@@ -1,0 +1,24 @@
+/* 复核 S4：`catch (...)` 也要释放**拥有类**异常（此前没有变量 → 没人接管 → 每轮泄漏一块，
+ * 10 万轮耗尽 1 MiB 堆）；做法：无变量的子句建一个隐藏拥有变量，命中且 `__exc_is_obj` 非 0 时接管，
+ * 退出作用域/异常回绕时走动态 drop（`[obj+8]`）+ `__free`；非对象异常保持 0 → 跳过 */
+class E1 {
+    public s32[] c;
+    public E1(s32[] c) { this.c = c; }
+    public ~E1() { this.c[0] = this.c[0] + 1; }
+}
+s32 main() {
+    s32[] c = new s32[1];
+    c[0] = 0;
+    { try { throw E1(c); } catch (...) { } }          /* 块退出即释放 → 1 */
+    if (c[0] != 1) return 1;
+    s32 ok = 0;
+    try { throw 7; } catch (...) { ok = ok + 1; }     /* 标量异常不能被当成对象释放 */
+    try { throw 1.5; } catch (...) { ok = ok + 1; }
+    if (ok != 2) return 2;
+    s32 i = 0;
+    while (i < 50000) {                                /* 不漏则不会 OOM */
+        try { throw E1(c); } catch (...) { }
+        i = i + 1;
+    }
+    return 3;
+}

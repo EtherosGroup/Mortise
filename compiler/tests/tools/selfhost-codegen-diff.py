@@ -42,7 +42,10 @@
             super 字段读写、同名字段遮蔽、多级继承、子类先于父类声明、
             接口（interface / implements / 接口 extends）方法槽与接口身份键、
             override Iface::method 与类方法覆写、虚表父指针与槽继承、接口/抽象基类静态类型分派、
-            多接口与接口继承链、implements 闭包 $IMPL、接口形参按值移交、抽象类/接口不可实例化
+            多接口与接口继承链、implements 闭包 $IMPL、接口形参按值移交、抽象类/接口不可实例化、
+            try/catch/finally 与 throw / 重抛 / 未捕获退出码、异常对象与标量类型标签匹配、
+            catch(...) 隐藏拥有变量、析构器与继承析构链、字段初始化式与构造器体开头插入、
+            new T[常量] 栈数组 / new T[非常量] 堆数组、数组字段所有权、循环快照与 finally 清理帧
   其余语料与构造见 TODO 输出
 
 退出码:
@@ -120,6 +123,9 @@ def coverage_lines():
         "  接口（interface / implements / 接口 extends）：接口方法槽与接口身份键、override Iface::method（目标解析到声明接口）、接口静态类型分派、多接口与接口继承链、implements 闭包 $IMPL、接口形参按值移交、抽象类与接口不可实例化、抽象基类/接口引用分派",
         "  静态方法（重载、递归、7 参数栈传参、私有、类名调用、C::m 调用、经实例调用）、static 作类名 / 字段名 / 方法名 / 函数名 / 局部变量名、#asm 静态与实例方法",
         "  f64 参数 / 返回 / 运算与浮点常量池、变参 s32... 打包与释放、全局变量、类拥有型局部变量的清理帧 / __pd_* / __ctorf_* / __vapf_* handler / $drop / $VT",
+        "  异常（try/catch/finally）：throw 标量 / 浮点 / 类实例 / 裸类型名、catch 类与接口 is-a 匹配（__exc_matches）与标量类型标签（__exc_kind）精确匹配、catch(...) 兜底与隐藏拥有变量、catch 体同名变量隔离、重抛 __rethrow、未命中逐层重抛、异常对象按值移交与释放、finally 清理帧 __finf_* 与 try 落地 handler __tryland_*、finally 内 return/break 覆盖、return 值先求值再执行 finally、未捕获异常退出码 70",
+        "  析构器与字段初始化：~Class() 声明与 <类>_dtor 发射、$drop 内本类→逐级父类析构链、析构器抛出经异常传播、块/函数/return/形参路径析构、字段初始化式插入每个构造器体开头（先于显式 super(...)）、无构造器类合成无参构造器、隐式 super() 下父先子后的初始化顺序、重载构造器各自一套字段初始化",
+        "  数组与拥有清理：new T[常量] 栈内联（块首长度头）、new T[非常量] 堆数组 __alloc/__free、基本类型数组字段所有权与掩码、数组字段释放、运行时数组局部 move 与块清理帧、函数清理帧 __fc_* 与块清理帧 __bsc_*（入口回填 + 槽位清零）、循环快照 __LOOP_SNAPSHOT_/__LOOP_RESTORE_ 在 break/continue 恢复 rsp 与清理链、返回堆数组的调用所有权判定、表达式语句丢弃拥有类临时量的动态 drop、switch/循环/块内拥有对象清理",
         "  内嵌解析器仅解析上述子集；未接 selfhost/parser.mortise",
         "TODO 语料:",
         f"  tests/codegen/*.mortise ({count_files('tests/codegen/*.mortise')} 个；emit 全量语料)",
@@ -128,13 +134,15 @@ def coverage_lines():
         f"  tests/lib/*.mortise ({count_files('tests/lib/*.mortise')} 个；库单元与 --lib 依赖)",
         f"  tests/sema/*.mortise ({count_files('tests/sema/*.mortise')} 个；诊断语料)",
         "TODO 构造:",
-        "  枚举、异常、try/catch/finally、析构器、copy class 按值局部 / 形参 / 返回 / 指针复制语义（字段赋值已覆盖）、接口默认方法、字段初始化式与隐式父构造器字段初始化顺序",
+        "  枚举、泛型与泛型析构（dtor_generic / G<T>）、copy class 按值局部 / 形参 / 返回 / 指针复制语义（字段赋值已覆盖）、接口默认方法",
+        "  引用类型 T& 与借用字段 / 形参 / 返回（finally_return_value、finally_break_scope、dtor_order、own_ref 等）",
         "  抽象方法未实现、override 签名不匹配、抽象类/接口实例化等语义诊断（原型仅在 new 抽象类/接口时报错）",
-        "  f32 与浮点转换矩阵、new T[n] 堆数组与 new T[]{...} 数组字面量、定长栈数组、引用与借用、指针算术/指针转换/多级指针、多级数组",
-        "  数组元素为 s64/u64/指针/类时的下标与 foreach（当前夹具仅 char[] 视图）",
+        "  f32 与浮点转换矩阵（f32 局部 / 形参 / 返回值路径未覆盖）、new T[]{...} 数组字面量、class 元素数组的元素逐个释放与 foreach 临时集合清理帧（__colf_* / __litf_*）、memory::alloc 内建与裸指针字段数组",
+        "  数组元素为 s64/u64/指针/类时的下标与 foreach（当前夹具仅基本类型数组与 char[] 视图）",
         "  其余整数宽度（s8/s16/u8/u16/u32 等）与显式/隐式转换的完整类型矩阵",
         "  sema 约束校验（条件必须 bool、类型不匹配诊断等；原型只生成语法子集）",
-        "  循环快照/清理帧与 break/continue/switch 的清理回绕（当前夹具无拥有型变量，快照标记为空）",
+        "  三元/place 移出所有权（own_ternary_move、own_place_*）、拥有局部覆盖释放（own_field_move_nodtor、own_place_reinit 等）",
+        "  switch 内嵌套块 break 的 destroy_above_scope 与临时接收者清理帧（__recvf_*、temp_receiver_throw）",
         "  package/namespace/import、跨文件类/接口可见性、库单元（无 main）、泛型、跨文件继承",
         "  多输入同名词干哈希后缀、重复文件检查",
         "  --stdlib/--lib 与 --gc/--opt/--icf 的行为实现",

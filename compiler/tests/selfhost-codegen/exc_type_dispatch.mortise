@@ -1,0 +1,28 @@
+interface Animal { s32 legs(); }
+class Dog implements Animal {
+    self s32 n;
+    Dog(s32 v) { this.n = v; }
+    override Animal::legs s32 legs() { return this.n; }
+}
+class Base { self s32 k; Base(s32 v) { this.k = v; } }
+class Derived extends Base { Derived(s32 v) { super(v); this.k = v + 100; } }
+class Cat { self s32 n; Cat(s32 v) { this.n = v; } }
+/* 回归（规范第 12 章）：多个 catch 自上而下做类型匹配——
+ * 接口（implements）、基类（extends 链）、精确类；命中即不再向下 */
+s32 classify(s32 which) {
+    try {
+        if (which == 1) throw Dog(4);
+        if (which == 2) throw Derived(3);
+        throw Cat(9);
+    } catch (Animal a) {          /* 接口匹配（Dog implements Animal） */
+        return 10;
+    } catch (Base b) {            /* 基类匹配（Derived extends Base） */
+        return 20;
+    } catch (Cat c) {             /* 精确类匹配 */
+        return 30 + c.n;
+    }
+    return 0;
+}
+s32 main(char** args) {
+    return classify(1) + classify(2) + classify(3);   /* 10 + 20 + 39 = 69 */
+}
