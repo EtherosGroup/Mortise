@@ -5,6 +5,7 @@
 # 门禁断言与语料由现有工具提供，脚本负责构建、日志、计票与逐项汇总
 # --quick 跳过 stdlib 全量：shared 62 不跑；ICF / opt / chain 仅跑 codegen + opt 语料
 # PE32+ 对拍在 full / quick 两种模式都跑；依赖 gdb，缺 gdb 且选中 pe 时退出码 2
+# 汇编指令对拍在 full / quick 两种模式都跑；C 汇编夹具缺失或过期时由工具经 gcc 自动构建
 # 退出码 0 全通过 / 1 构建或门禁失败 / 2 用法或环境错误
 
 set -u
@@ -18,7 +19,7 @@ JOBS=$(nproc 2>/dev/null || echo 4)
 if [ "$JOBS" -gt 8 ]; then JOBS=8; fi
 ONLY=""
 LIST=0
-ALL_GATES="tokens parse symbols static check check-diag check-warn check-werror check-refs check-refs-doc libmeta codegen elf pe obj shared shared-stdlib debug icf opt chain"
+ALL_GATES="tokens parse symbols static check check-diag check-warn check-werror check-refs check-refs-doc libmeta codegen elf asm pe obj shared shared-stdlib debug icf opt chain"
 LOG_DIR="build/selfhost-all"
 SUMMARY="$LOG_DIR/summary.tsv"
 COUNT_PASS=0
@@ -29,13 +30,13 @@ BUILD_FAIL=0
 usage() {
   cat <<'EOF'
 用法：tests/tools/selfhost-all.sh [选项]
-  --quick       跳过 stdlib 全量门禁（shared 62 不跑，ICF/opt/chain 取 483 项；PE 照跑）
+  --quick       跳过 stdlib 全量门禁（shared 62 不跑，ICF/opt/chain 取 483 项；PE 与汇编指令对拍照跑）
   --full        全量门禁（默认）
-  --jobs N      共享对象、DWARF 与 PE 对拍并发数（默认 min(nproc, 8)）
+  --jobs N      共享对象、DWARF、PE 与汇编指令对拍并发数（默认 min(nproc, 8)）
   --only LIST   只跑指定门禁，逗号分隔（构建仍执行 9 个原型）
   --list        列出门禁与期望数量
   -h, --help    显示帮助
-说明：PE32+ 对拍依赖 gdb；缺 gdb 且选中 pe 时退出码 2
+说明：PE32+ 对拍依赖 gdb，缺 gdb 且选中 pe 时退出码 2；汇编指令对拍的 C 汇编夹具由 gcc 构建
 退出码：0 全部通过 / 1 有失败或数量漂移 / 2 用法或环境错误
 EOF
 }
@@ -55,6 +56,7 @@ list_gates() {
   echo "  libmeta       44 / 44       selfhost-libmeta-diff.py"
   echo "  codegen       97 / 97       selfhost-codegen-diff.py"
   echo "  elf           473 / 473     selfhost-elf-diff.py --all-supported"
+  echo "  asm           4918 / 4918   selfhost-asm-diff.py --check --jobs"
   echo "  pe            473 / 473     selfhost-pe-diff.py（正例 473、负例 1；需 gdb）"
   echo "  obj           73 / 73       selfhost-obj-diff.py"
   echo "  shared        42 / 42       selfhost-shared-diff.py --corpus lib,libmeta"
@@ -132,6 +134,12 @@ if ! command -v gdb >/dev/null 2>&1 && selected_gate pe; then
   exit 2
 fi
 
+# 汇编指令对拍的 C 汇编夹具由 gcc 构建
+if ! command -v gcc >/dev/null 2>&1 && selected_gate asm; then
+  echo "错误：缺少 gcc：汇编指令对拍需要 gcc 构建 C 汇编夹具"
+  exit 2
+fi
+
 gate_bins() {
   case "$1" in
     tokens) echo "lexer" ;;
@@ -141,7 +149,7 @@ gate_bins() {
     check|check-diag|check-warn|check-werror|check-refs|check-refs-doc) echo "sema" ;;
     libmeta) echo "libmeta" ;;
     codegen) echo "codegen" ;;
-    elf|pe|obj|shared|shared-stdlib|debug) echo "elf" ;;
+    elf|asm|pe|obj|shared|shared-stdlib|debug) echo "elf" ;;
     icf) echo "icf" ;;
     opt) echo "opt" ;;
     chain) echo "icf opt" ;;
@@ -187,6 +195,11 @@ elif gid == "codegen":
         passed, diff, skip = m.group(1), m.group(2), "0"
 elif gid == "elf":
     m = find(r"^比对结果\(elf\)：夹具 (\d+)/\d+ 通过；文件 \d+/\d+；stdin \d+/\d+；差异 (\d+)")
+    if m:
+        passed, diff, skip = m.group(1), m.group(2), "0"
+elif gid == "asm":
+    # 跳过列固定 0（工具无跳过口径）
+    m = find(r"^总结果：用例 (\d+)；差异 (\d+)")
     if m:
         passed, diff, skip = m.group(1), m.group(2), "0"
 elif gid == "pe":
@@ -346,6 +359,7 @@ run_gate check-refs-doc 1241 0 python3 tests/tools/selfhost-check-diff.py --chec
 run_gate libmeta 44 1 python3 tests/tools/selfhost-libmeta-diff.py --check --impl build/selfhost-libmeta
 run_gate codegen 97 0 python3 tests/tools/selfhost-codegen-diff.py --check --impl build/selfhost-codegen
 run_gate elf 473 0 python3 tests/tools/selfhost-elf-diff.py --check --all-supported --impl build/selfhost-elf
+run_gate asm 4918 0 python3 tests/tools/selfhost-asm-diff.py --check --jobs "$JOBS" --impl build/selfhost-elf
 run_gate pe 473 1 python3 tests/tools/selfhost-pe-diff.py --check --impl build/selfhost-elf --jobs "$JOBS"
 run_gate obj 73 5 python3 tests/tools/selfhost-obj-diff.py --check --impl build/selfhost-elf
 run_gate shared 42 0 python3 tests/tools/selfhost-shared-diff.py --check --corpus lib,libmeta --jobs "$JOBS" --impl build/selfhost-elf
