@@ -26,11 +26,12 @@ DOCS = os.path.join(os.path.dirname(ROOT), "docs")
 # tests/fuzz/* --deep/--count/--seed/--keep；tests/tools/check-asm-parity.py --harness/--asan
 # mutate_lib.py --base/--check-only；docs/13 的 --library / --impl / --inventory 为自持对拍
 # （selfhost-*.py）的开关：--mode / --impl-icf / --impl-opt / --all-supported / --only /
-# --dump / --summary（libmeta 原型模式）；--default（selfhost-obj-diff.py）
+# --dump / --summary（libmeta 原型模式）；--default（selfhost-obj-diff.py）；
+# --corpus / --allow-oracle-weak-ub（selfhost-shared-diff.py、selfhost-debug-diff.py）
 TOOL_FLAGS = {"--two-paths", "--report", "--deep", "--count", "--seed", "--keep", "--jobs", "--timeout",
               "--harness", "--asan", "--base", "--check-only", "--dead", "--help", "--library",
               "--impl", "--inventory", "--mode", "--impl-icf", "--impl-opt", "--all-supported",
-              "--only", "--dump", "--summary", "--default"}
+              "--only", "--dump", "--summary", "--default", "--corpus", "--allow-oracle-weak-ub"}
 
 
 def read(p):
