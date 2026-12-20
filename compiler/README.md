@@ -128,7 +128,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-size-types` | 尺寸类类型约定（规范 §3.2）：标准库**公开 API 的返回类型与 public/self 字段**中，名字属长度/容量/个数语义的必须是 `usize`（下标哨兵用 `ssize`）。`s32` 与 `usize` 可隐式互转 ⇒ 编译器不报错，故用这条门禁兜住「语义对但类型不精确」。**不查函数体内的局部变量**（不构成契约、噪音大）；位计数类（`popcount*`/`parity`）与三值比较（`compare`）列为例外 | `tests/tools/check-size-types.py` |
 | `test-elf-contract` | 产物契约（docs/14 §1/P2）：`--elf` 的 ET_EXEC、入口指向 `_start`、两个 PT_LOAD、首个 PT_LOAD 虚拟地址 0x401000；`--obj` 的 ET_REL 与 `.rela.text` / `.mortise`；`--target windows --elf` 的 PE32+（machine 0x8664、subsystem 3、入口在 `.text`、`KERNEL32.dll` 导入 P2/P3 的 12 个函数）；`--obj` / `--shared` / `--emit` 在此目标下明确拒绝（退出码 2） | `tests/tools/elf-contract.py` |
 
-自持原型（不属 `make test`）：`selfhost/` 9 个原型用 C 版编译（`./build/mortisec --elf --stdlib ../stdlib/mortise selfhost/<名>.mortise -o build/selfhost-<名>`），对拍工具 `tests/tools/selfhost-*.py`；阶段 A/B/C 实测：tokens 1,295 / 1,295、parse / symbols 497 / 497、check 等四模式各 1,198 / 1,198、refs 各 1,198 / 1,198（`--refs-json` 与 `--refs-doc-only`）、codegen 40 / 40、ELF 473 / 473、元数据 43 / 43、ICF 675 / 675、opt 28 / 28 个 pass 与全量 675 / 675、链式 675 / 675（codegen 473 / 473）；命令与结果见 `../docs/13-自持编译路线图.md` §3.0.1
+自持原型（不属 `make test`）：`selfhost/` 9 个原型用 C 版编译（`./build/mortisec --elf --stdlib ../stdlib/mortise selfhost/<名>.mortise -o build/selfhost-<名>`），对拍工具 `tests/tools/selfhost-*.py`；阶段 A/B/C 实测：tokens 1,295 / 1,295、parse / symbols 497 / 497、check 等四模式各 1,198 / 1,198、refs 各 1,198 / 1,198（`--refs-json` 与 `--refs-doc-only`）、codegen 61 / 61、ELF 473 / 473、ET_REL 73 / 73（`--obj`；文件 / stdin 双路径，`--default` 也 73 / 73）、元数据 43 / 43、ICF 675 / 675、opt 28 / 28 个 pass 与全量 675 / 675、链式 675 / 675（codegen 473 / 473）；命令与结果见 `../docs/13-自持编译路线图.md` §3.0.1
 
 不属 `make test` 的自检：`make test-fuzz`（变异 fuzz：确定性种子 `20240101`、
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
@@ -166,7 +166,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `tests/bounds/`（`--bounds-check`）、`tests/multi/`（`*.files` 多文件组）、
 `tests/stdlib/`（标准库消费）、`tests/leaks/`（语言级泄漏回归：`--elf --check-leaks` 运行、泄漏 exit 140）、`tests/lib/`（库对象/元数据/消费侧/畸形对象 `craft_meta.py`）、
 `tests/tools/`（常驻检查脚本：文档同步、诊断质量、可复现性、汇编器与码生一致性；自持对拍 `selfhost-*.py`；并发长压力 `mt_stress.sh`）、
-`tests/selfhost-codegen/`（C1 码生子集：38 单文件 + 2 多文件，共 42 个 `.mortise`、2 个 `.files`）、`tests/libmeta/`（C3b 元数据覆盖库：2 个 `.mortise`）、
+`tests/selfhost-codegen/`（C1 码生子集：59 单文件 + 2 多文件，共 63 个 `.mortise`、2 个 `.files`）、`tests/libmeta/`（C3b 元数据覆盖库：2 个 `.mortise`）、
 `tests/fuzz/`（变异扫描：源码 `mutate.py`、元数据 `mutate_lib.py`）、
 `tests/known-issues/`（已知问题的最小复现，不参与 `make test`）、
 `tests/contract/`（编译契约最小样例）。
@@ -174,6 +174,6 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 ## 许可证
 
 本项目以 **Apache License 2.0** 授权：全文见仓库根 [LICENSE](../LICENSE)，归属声明见 [NOTICE](../NOTICE)。
-编译器源码（`src/*.c` / `src/*.h`，20 个文件）与扩展源码（`vscode-mortise/src`、`vscode-mortise/tools`，
+编译器源码（`src/*.c` / `src/*.h`，23 个文件）与扩展源码（`vscode-mortise/src`、`vscode-mortise/tools`，
 33 个文件）的文件头均带 `SPDX-License-Identifier: Apache-2.0` 短标识；两处分别由
 `tests/tools/check-spdx.py`（随 `make test-doc-sync` 执行）与 `vscode-mortise/tools/check-package.mjs` 校验。
