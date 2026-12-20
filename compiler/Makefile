@@ -3079,9 +3079,13 @@ test-elf-contract:
 test-elf-weak:
 	@python3 tests/tools/check-elf-weak.py || exit 1
 
+# ---- 自持原型统一回归（不属 make test）：9 个原型构建 + 对拍门禁；SELFHOST_ARGS=--quick 跳过 stdlib 全量 ----
+test-selfhost: $(BIN)
+	@bash tests/tools/selfhost-all.sh $(SELFHOST_ARGS)
+
 clean:
 	rm -rf build
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-asm-builtin test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync test-size-types check-coverage test-fuzz test-freestanding
+.PHONY: all test check-asan test-cli test-asm test-asm-builtin test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync test-size-types check-coverage test-fuzz test-freestanding test-selfhost
