@@ -1,0 +1,16 @@
+package t;
+
+class Asm {
+    static #asm public s32 add(s32 a, s32 b) { mov eax, edi; add eax, esi; ret }
+    #asm static public s32 sub(s32 a, s32 b) { mov eax, edi; sub eax, esi; ret }
+    public #asm static s32 mul(s32 a, s32 b) { mov eax, edi; imul eax, esi; ret }
+    public static s32 chain(s32 a, s32 b) { return Asm.add(a, b) + Asm.sub(a, b) + Asm.mul(a, b); }
+}
+
+s32 main() {
+    if (Asm.add(20, 22) != 42) return 1;
+    if (Asm.sub(50, 8) != 42) return 2;
+    if (Asm.mul(6, 7) != 42) return 3;
+    if (Asm.chain(5, 2) != 7 + 3 + 10) return 4;
+    return 0;
+}

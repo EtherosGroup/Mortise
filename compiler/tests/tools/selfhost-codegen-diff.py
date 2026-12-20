@@ -24,14 +24,20 @@
   差异按行号报告首个差异、差异行数与两侧片段
 
 覆盖范围:
-  tests/selfhost-codegen 支持清单内的 s32/bool/s64/u64/char/void 顶层函数原型夹具
+  tests/selfhost-codegen 支持清单内的顶层函数原型夹具与类 / 静态方法运行期夹具
   覆盖构造: 赋值与复合赋值、if/else、while/for/foreach（含 break/continue）、
             switch/case/default（贯穿、break、64 位与 char/bool 被切换值）、比较与 bool、
             逻辑与/或/非、return 控制流、局部变量与多语句块（含作用域遮蔽）、
             自增自减、三目 ?:、显式类型转换、s64/u64 类型与 64 位表达式宽度
             （赋值表达式、移位计数 >= 32、超出 s32 的字面量）、char 类型与字符字面量、
             字符串字面量与常量池（.LS 标签 + 长度头）、char[] 声明/下标读写与 arrLen helper、
-            指针 T* 的取地址/解引用/下标/null 比较/形参与返回
+            指针 T* 的取地址/解引用/下标/null 比较/形参与返回、
+            类声明（class / copy class / abstract class）与字段布局、this、构造器 / new、
+            实例方法 / 字段读写 / 虚表分派、私有成员、类名遮蔽、类类型形参与按值移交、
+            拥有字段覆盖释放、静态方法（重载 / 递归 / 7 参数栈传参 / 私有 / 类名调用 / C::m）、
+            static 作为类名 / 字段名 / 方法名 / 函数名 / 局部变量名、
+            #asm 静态与实例方法、f64 参数 / 返回 / 运算与浮点常量池、变参 s32... 打包释放、
+            全局变量、类拥有型局部变量的清理帧与 __pd_* / __ctorf_* / __vapf_* handler
   其余语料与构造见 TODO 输出
 
 退出码:
@@ -104,6 +110,9 @@ def coverage_lines():
         "  赋值与复合赋值（含 char[] 下标与 *p 左值）、if/else、while/for（含 break/continue）、foreach 遍历 char[]/字符串字面量、switch/case/default（贯穿、break、64 位与 char/bool 被切换值）、块作用域与同名遮蔽、return 控制流、顶层函数调用、三目 ?:",
         "  64 位表达式宽度与 s64/u64 运算（无符号除法/取余/右移/比较、宽窄隐式转换与符号扩展）",
         "  char[] 声明/赋值/下标读写与复合赋值、arrLen helper 形态、指针 T* 的 &/*/下标/null 比较/形参与返回",
+        "  类声明（class / copy class / abstract class）、字段布局与 this、构造器 / new、实例方法 / 字段读写 / 虚表分派、私有成员、类名遮蔽、类类型形参与按值移交、拥有字段覆盖释放",
+        "  静态方法（重载、递归、7 参数栈传参、私有、类名调用、C::m 调用、经实例调用）、static 作类名 / 字段名 / 方法名 / 函数名 / 局部变量名、#asm 静态与实例方法",
+        "  f64 参数 / 返回 / 运算与浮点常量池、变参 s32... 打包与释放、全局变量、类拥有型局部变量的清理帧 / __pd_* / __ctorf_* / __vapf_* handler / $drop / $VT",
         "  内嵌解析器仅解析上述子集；未接 selfhost/parser.mortise",
         "TODO 语料:",
         f"  tests/codegen/*.mortise ({count_files('tests/codegen/*.mortise')} 个；emit 全量语料)",
@@ -112,8 +121,8 @@ def coverage_lines():
         f"  tests/lib/*.mortise ({count_files('tests/lib/*.mortise')} 个；库单元与 --lib 依赖)",
         f"  tests/sema/*.mortise ({count_files('tests/sema/*.mortise')} 个；诊断语料)",
         "TODO 构造:",
-        "  类、接口、抽象类、枚举、异常、try/catch/finally",
-        "  浮点、new T[n] 堆数组与 new T[]{...} 数组字面量、定长栈数组、引用、指针算术/指针转换/多级指针、多级数组",
+        "  接口、枚举、异常、try/catch/finally、继承与覆写、析构器、copy class 按值对象 / 栈复制语义、继承虚表布局",
+        "  f32 与浮点转换矩阵、new T[n] 堆数组与 new T[]{...} 数组字面量、定长栈数组、引用、指针算术/指针转换/多级指针、多级数组",
         "  数组元素为 s64/u64/指针/类时的下标与 foreach（当前夹具仅 char[] 视图）",
         "  其余整数宽度（s8/s16/u8/u16/u32 等）与显式/隐式转换的完整类型矩阵",
         "  sema 约束校验（条件必须 bool、类型不匹配诊断等；原型只生成语法子集）",

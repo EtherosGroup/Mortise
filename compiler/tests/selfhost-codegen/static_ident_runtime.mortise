@@ -1,0 +1,28 @@
+package t;
+
+class F {
+    public s32 static;
+    public F() { this.static = 4; }
+    public s32 get() { return this.static; }
+}
+
+class M {
+    public s32 static() { return 5; }
+}
+
+s32 static(s32 x) { return x + 1; }
+
+s32 local_value() {
+    s32 static = 6;
+    return static;
+}
+
+s32 main() {
+    F f = new F();
+    M m = new M();
+    if (f.get() != 4) return 1;
+    if (m.static() != 5) return 2;
+    if (static(6) != 7) return 3;
+    if (local_value() != 6) return 4;
+    return 0;
+}

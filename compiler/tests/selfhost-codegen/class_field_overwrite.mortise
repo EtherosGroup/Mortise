@@ -1,0 +1,22 @@
+package t;
+
+class Box {
+    public s32 v;
+    public Box(s32 v) { this.v = v; }
+    public s32 get() { return this.v; }
+}
+
+class Holder {
+    public Box b;
+    public Holder() { this.b = new Box(1); }
+    public void set(s32 v) { this.b = new Box(v); }
+    public s32 get() { return this.b.get(); }
+}
+
+s32 main() {
+    Holder h = new Holder();
+    if (h.get() != 1) return 1;
+    h.set(7);
+    if (h.get() != 7) return 2;
+    return 0;
+}

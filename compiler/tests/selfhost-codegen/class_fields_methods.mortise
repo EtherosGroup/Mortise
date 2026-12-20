@@ -1,0 +1,18 @@
+package t;
+
+class Pt {
+    public s32 x;
+    public s32 y;
+    public Pt(s32 x, s32 y) { this.x = x; this.y = y; }
+    public s32 sum() { return this.x + this.y; }
+    public s32 scaled(s32 k) { return this.x * k + this.y; }
+    public static s32 dist(s32 a, s32 b) { return a * a + b * b; }
+}
+
+s32 main() {
+    Pt p = new Pt(3, 4);
+    if (p.sum() != 7) return 1;
+    if (p.scaled(2) != 10) return 2;
+    if (Pt.dist(3, 4) != 25) return 3;
+    return 0;
+}

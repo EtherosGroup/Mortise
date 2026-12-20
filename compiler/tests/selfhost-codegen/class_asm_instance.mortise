@@ -1,0 +1,15 @@
+package t;
+
+class Raw {
+    public s32 v;
+    public Raw(s32 v) { this.v = v; }
+    #asm public s32 get() { mov eax, [rdi+16]; ret }
+    public static s32 twice(s32 x) { return x * 2; }
+}
+
+s32 main() {
+    Raw r = new Raw(5);
+    if (r.get() != 5) return 1;
+    if (Raw.twice(6) != 12) return 2;
+    return 0;
+}

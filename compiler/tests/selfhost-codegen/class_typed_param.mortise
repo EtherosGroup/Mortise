@@ -1,0 +1,20 @@
+package t;
+
+class Box {
+    public s32 v;
+    public Box(s32 v) { this.v = v; }
+    public s32 get() { return this.v; }
+}
+
+class Wrap {
+    public Box b;
+    public Wrap(Box b) { this.b = b; }
+    public s32 get() { return this.b.get(); }
+}
+
+s32 main() {
+    Box b = new Box(9);
+    Wrap w = new Wrap(b);
+    if (w.get() != 9) return 1;
+    return 0;
+}
