@@ -266,7 +266,7 @@ P3 第一片落地后：
 | E16 | 空节拒载 | 手写汇编只含 `.text`/`.data`/`.idata` 时，写入器仍补空 `.rdata`/`.bss`（修复前） | `CreateProcess` 193 /「不是有效的 Win32 应用程序」 | 空节必须不产；已改为按 `VirtualSize` 过滤 |
 | E17 | P3 冒烟：堆 / 时间 / argv / 环境 | `compiler/tests/tools/windows-p3-smoke.sh`（宿主 ELF 与 PE32+ 各跑一次） | 15 行 stdout 与 Linux 逐行一致、退出码 0；`--heap-size 65536` 两侧 137；`--check-leaks` 两侧 140 | 堆、时间、参数、环境、诊断输出可用 |
 | E18 | 非 ASCII 参数与环境 | PowerShell 传 `中文` 与 `😀`（代理对）作 argv、`P3ENV=中文` | argv 字节序列 `E4 B8 AD E6 96 87` / `F0 9F 98 80`；env 字节序列 `228,184,173,230,150,135` | UTF-16 → UTF-8 含代理对 |
-| E19 | 466 个码生夹具批量对拍（E19 时点；当前语料 473） | 463 个（3 个线程夹具除外）`--target windows --elf` 产物在 VM 逐个执行，退出码与 `.exit` 比对 | 461 一致；2 处不一致：`arr_elem_width_store` / `foreach_shapes`，根因是 `new T[字面量]` 栈数组未清零（宿主恰好读到零页） | 堆/输出路径覆盖到位；剩余 2 例为宿主既有语义问题 |
+| E19 | 473 个码生夹具批量对拍（当前语料；2026-12-21 复测） | 469 个（排除 3 个线程夹具与 1 个自定义节夹具）`--target windows --elf` 产物在 VM 逐个执行，退出码与 `.exit` 比对 | 468 一致；1 处不一致：`arr_elem_width_store` 退出码 6 / 期望 0（`new T[字面量]` 栈数组未清零）；`foreach_shapes` 本次 36 / 36；0 个无 `.exit` 或 skip | 堆/输出路径覆盖到位；剩余 1 例为宿主既有语义问题 |
 
 ### 4.3 待验证
 
@@ -418,7 +418,7 @@ cd compiler
 make
 # 主用例：堆 / 时间 / argv / 环境 / 上限 / 泄漏（宿主 ELF 与 PE32+ 对拍）
 tests/tools/windows-p3-smoke.sh
-# 全量码生夹具：463 个 PE 产物在 VM 上执行，退出码与 .exit 比对（E19 时点）
+# 全量码生夹具：473 个夹具中 469 个 PE 产物在 VM 上执行，退出码与 .exit 比对（排除 3 个线程夹具与 1 个自定义节夹具）
 tests/tools/windows-p3-fixtures.sh
 ```
 
@@ -428,13 +428,14 @@ tests/tools/windows-p3-fixtures.sh
 | --- | --- |
 | 文件 IO | `sys::open` / `read` / `write` / `getdents` / `lseek` / `stat` 仍发 Linux 号，Windows 下不可用（P3b） |
 | 线程 / 协程 / 信号 | `clone` / `futex` / `signalfd` 未映射（P4）；3 个线程夹具不在批量对拍内 |
+| 自定义节 | `--target windows` 拒绝自定义节；`attrs_layout_section`（`.text.boot`）不入批量对拍，自持 PE 对拍中为负例 |
 | 网络 | `net/socket` 的 `sys::invoke` 号未映射（P4） |
 | `sys::invoke` | 只映射 228（`clock_gettime`）；其余号原样发 `syscall` |
 | 控制台代码页 | 输出按 UTF-8 字节直写；控制台代码页 936 下的显示由宿主终端决定 |
-| 未初始化栈数组 | `new T[字面量]` 不显式清零（宿主既有行为）；2 个码生夹具因此只在宿主侧偶然得 0（E19） |
+| 未初始化栈数组 | `new T[字面量]` 不显式清零（宿主既有行为）；2 个码生夹具受影响，本次复测 `arr_elem_width_store` 退出码 6 / 期望 0、`foreach_shapes` 36 / 36 |
 | 静态缓冲上限 | 参数 1024 项、环境 4096 项、命令行与环境块各 128 KiB；超出截断 |
 | `--heap-size` | 只是分配器记账上限，不向系统预留；进程地址空间不受它约束 |
 | 时间源可用性 | `GetSystemTimePreciseAsFileTime` 需 Windows 8 及以上；无 `GetSystemTimeAsFileTime` 回退 |
 | 控制台部分写 | `__win_write` 只调一次 `WriteFile`，不按 `lpNumberOfBytesWritten` 续写（P2 既有；控制台大块输出可能截断） |
-| 非堆指针守卫 | `__free` 以 `p < __heap_lo` 判定非堆指针；Windows 的 `VirtualAlloc` 地址（实测 `0x670008`）低于镜像基址 `0x140000000`，静态地址不再被该守卫拦住；码生不对字面量发 `__free`，463 个夹具（E19 时点）未触发 |
+| 非堆指针守卫 | `__free` 以 `p < __heap_lo` 判定非堆指针；Windows 的 `VirtualAlloc` 地址（实测 `0x670008`）低于镜像基址 `0x140000000`，静态地址不再被该守卫拦住；码生不对字面量发 `__free`，469 个可执行夹具（当前语料复测）未触发 |
 | 产物模式 | 仍只放行 `--elf`；无 `.reloc` / `.pdata` / `.xdata` |

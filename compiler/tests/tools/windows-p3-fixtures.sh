@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Windows P3 全量码生夹具对拍：463 个 PE32+ 产物在 VM 上执行，退出码与 .exit 比对
-# 排除 3 个线程夹具（thread_spawn*，P4 才有 Win32 映射）
+# Windows P3 全量码生夹具对拍：当前语料 473 个夹具中 469 个 PE32+ 产物在 VM 上执行，退出码与 .exit 比对
+# 排除 3 个线程夹具（thread_spawn*，P4 才有 Win32 映射）与 1 个自定义节夹具（attrs_layout_section，PE 不支持自定义节）
 # 用法：tests/tools/windows-p3-fixtures.sh [--bin build/mortisec] [--vm winvm] [--outdir build/windows-p3] [--keep]
 # 前置：已 make；ssh/scp 可连上 VM；VM 侧有 tar.exe（Windows 10 自带）
 # 退出码：0 全部一致（或只剩已知的 2 个未初始化栈数组用例）/ 1 有新增不一致 / 2 用法或环境错误
@@ -37,7 +37,9 @@ mkdir -p "$OUT/cg"
 n=0
 badbuild=0
 for f in "$COMPILER"/tests/codegen/*.mortise; do
-  case "$f" in *thread_spawn*) continue ;; esac
+  case "$f" in
+    *thread_spawn*|*/attrs_layout_section.mortise) continue ;;
+  esac
   b=$(basename "$f" .mortise)
   if ! "$BIN" --elf --target windows "$f" -o "$OUT/cg/$b.exe" >"$OUT/build.log" 2>&1; then
     echo "FAIL(windows-p3-fixtures): $b 编译失败"
@@ -47,7 +49,7 @@ for f in "$COMPILER"/tests/codegen/*.mortise; do
   n=$((n + 1))
 done
 [ "$badbuild" = 0 ] || exit 1
-echo "PASS(windows-p3-fixtures): 构建 $n 个 PE32+ 夹具（排除 thread_spawn*）"
+echo "PASS(windows-p3-fixtures): 构建 $n 个 PE32+ 夹具（排除线程与自定义节夹具）"
 ( cd "$OUT/cg" && tar -cf "$OUT/cg.tar" . ) || exit 1
 
 # ---- 远端执行 ----
