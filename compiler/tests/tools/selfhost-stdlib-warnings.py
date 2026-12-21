@@ -149,6 +149,9 @@ def stdlib_files():
     for p in sorted(STDLIB.rglob("*.mortise")):
         if not p.is_file():
             continue
+        # 与 C 版 --stdlib 扫描一致：跳过点开头项（工作区的本地残留文件不计入语料）
+        if any(part.startswith(".") for part in p.relative_to(STDLIB).parts):
+            continue
         files.append(rel_to_compiler(p))
     return files
 
