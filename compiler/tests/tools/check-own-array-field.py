@@ -8,6 +8,7 @@
   - 正例 `--elf` 运行：字段拿到块、退出码 0
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -113,6 +114,7 @@ def main():
         p = run([elf])
         report(p.returncode == 0, "正例 --elf 运行退出码 0", "run rc=%d" % p.returncode)
 
+    shutil.rmtree(tmp, ignore_errors=True)
     return 1 if bad else 0
 
 
