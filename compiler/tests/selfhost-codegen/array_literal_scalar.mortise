@@ -1,0 +1,40 @@
+/* 数组字面量：显式元素 / 填充段 / 空字面量 / 多宽度元素 / 浮点元素 / 下标读写 */
+s32 sumOf(s32[] xs) {
+    s32 t = 0;
+    foreach (s32 x in xs) { t = t + x; }
+    return t;
+}
+
+s32 main() {
+    s32[] digits = new s32[]{1,,9};
+    s32 n = 0;
+    foreach (s32 d in digits) { n = n + 1; }
+    if (n != 9) return 1;
+    if (digits[0] != 1 || digits[4] != 5 || digits[8] != 9) return 2;
+
+    s32[] mixed = new s32[]{0, 1,,4, 100};
+    if (mixed[2] != 2 || mixed[3] != 3 || mixed[5] != 100) return 3;
+
+    char[] letters = new char[]{'a',,'e'};
+    if (letters[0] != 'a' || letters[2] != 'c') return 4;
+
+    s64[] vs = new s64[]{-1, 9223372036854775807};
+    if (vs[0] != -1) return 5;
+
+    f64[] ds = new f64[]{1.5, 2.5};
+    if (ds[0] != 1.5 || ds[1] != 2.5) return 6;
+
+    s32[] none = new s32[]{};
+    s32 k = 0;
+    foreach (s32 z in none) { k = k + 1; }
+    if (k != 0) return 7;
+
+    s32[] multi = new s32[]{1,,3, 10,,12};
+    if (multi[1] != 2 || multi[4] != 11) return 8;
+
+    s32[] dupX = new s32[]{sumOf(digits), 7};
+    if (dupX[0] != 45) return 9;
+    dupX[1] = 8;
+    if (dupX[1] != 8) return 10;
+    return 0;
+}

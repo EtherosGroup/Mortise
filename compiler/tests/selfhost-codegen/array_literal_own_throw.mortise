@@ -1,0 +1,28 @@
+/* 拥有类元素数组字面量：元素构造中途抛出（第 2 个元素），已构造元素逐个析构 */
+class Ex {
+    public s32 code;
+    Ex(s32 v) { this.code = v; }
+}
+class A {
+    public s32 v;
+    public s32* c;
+    public A(s32* p, s32 x) { this.c = p; this.v = x; }
+    ~A() { *this.c = *this.c + 1; }
+}
+A mk(s32 n, s32* p) {
+    if (n < 0) throw Ex(7);
+    return new A(p, n);
+}
+s32 main() {
+    s32[] c = new s32[1];
+    c[0] = 0;
+    s32 caught = 0;
+    try {
+        A[] xs = new A[]{ mk(1, &c[0]), mk(-1, &c[0]), mk(3, &c[0]) };
+        if (xs[0].v != 1) return 9;
+    } catch (Ex e) {
+        caught = e.code;
+    }
+    if (caught != 7) return 1;
+    return c[0] - 1;
+}

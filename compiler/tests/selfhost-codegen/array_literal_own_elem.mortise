@@ -1,0 +1,18 @@
+/* 拥有类元素数组字面量：元素逐个构造、出作用域逐个析构 */
+class A {
+    public s32 v;
+    public s32* c;
+    public A(s32* p, s32 x) { this.c = p; this.v = x; }
+    ~A() { *this.c = *this.c + 1; }
+}
+s32 main() {
+    s32[] c = new s32[1];
+    c[0] = 0;
+    {
+        A[] xs = new A[]{ new A(&c[0], 1), new A(&c[0], 2), new A(&c[0], 3) };
+        if (xs[0].v != 1) return 1;
+        if (xs[2].v != 3) return 2;
+    }
+    if (c[0] != 3) return 3;
+    return c[0] - 3;
+}

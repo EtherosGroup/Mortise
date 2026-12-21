@@ -28,6 +28,7 @@
  *           无构造器类合成无参构造器、显式/隐式 super() 前后的初始化顺序
  * 数组: new T[常量] 栈内联、new T[非常量] 堆数组 __alloc/__free、基本类型数组字段所有权与掩码、运行时数组局部 move、
  *           类元素数组 new C[n]（元素槽清零、逐元素动态 drop + __free、栈内联只释放元素、元素覆盖先释放旧值）
+ *           数组字面量 new T[]{…}（显式元素 / 逗号填充段 / 空字面量 / 拥有类元素 __litf_ 部分构造清理帧）
  * 输入约束: 单文件或多文件（不同词干）；无 namespace/import；类/接口跨文件不可见；参数按 SysV 寄存器与栈传递；main 返回 s32
  * 表达式宽度: 按 C 版 expr_int_width；s64/u64/f64/指针/数组/类为 8 字节，bool/char 1 字节，s32 4 字节
  * 字符串池: 按原始字面量去重，标签按首次出现递增；池项为 len 头 + .LS 标签 + 字节与结尾 0，逆序发射
@@ -194,6 +195,7 @@ s32 kNThrow() { return 39; }
 s32 kNTry() { return 40; }
 s32 kNCatch() { return 41; }
 s32 kNDtor() { return 42; }
+s32 kNArrayFill() { return 43; }
 
 /* 标量异常类型标签（与 C 版 EK_* 同值） */
 s32 kEkNone() { return 0; }
@@ -2525,6 +2527,11 @@ class Parser {
                 } else {
                     n.list = new Seq(1);
                 }
+            } else if (this.punctIs(0, kOpLBrace())) {
+                /* new T[] 后跟花括号：数组字面量，长度由元素个数推出；n.list 非空即字面量 */
+                this.adv();
+                n.list = this.parseArrayLitElems();
+                if (n.list == null || this.err) { return null; }
             }
             return n;
         }
@@ -2554,6 +2561,36 @@ class Parser {
         }
         this.setErr(kErrUnsupportedExpr());
         return null;
+    }
+
+    /* 数组字面量元素列表：连续逗号空槽产出一个填充标记；空字面量与末尾多余逗号允许 */
+    public Seq parseArrayLitElems() {
+        Seq s = new Seq(4);
+        if (this.punctIs(0, kOpRBrace())) {
+            this.adv();
+        } else {
+            while (true) {
+                if (this.punctIs(0, kOpComma())) {
+                    Node f = this.mk(kNArrayFill());
+                    s.add(f);
+                    this.adv();
+                    if (this.punctIs(0, kOpRBrace())) { this.adv(); break; }
+                    continue;
+                }
+                Node e = this.parseExpr();
+                if (e == null || this.err) { return null; }
+                s.add(e);
+                if (this.punctIs(0, kOpComma())) {
+                    this.adv();
+                    if (this.punctIs(0, kOpRBrace())) { this.adv(); break; }
+                    continue;
+                }
+                if (this.punctIs(0, kOpRBrace())) { this.adv(); break; }
+                this.setErr(kErrExpectedPunct());
+                return null;
+            }
+        }
+        return s;
     }
 
     /* 浮点字面量取值：十进制小数与可选指数 */
@@ -3024,6 +3061,9 @@ class Gen {
     public s32 nmeta;
     public s32 lmetaCap;
     public s32 framePushes;
+    public s64 cgIntVal;
+    public s64 fillLo;
+    public s64 fillHi;
 
     public Gen() {
         this.stem = null;
@@ -3075,6 +3115,9 @@ class Gen {
         this.lmetaRestores = new s32[this.lmetaCap];
         this.nmeta = 0;
         this.framePushes = 0;
+        this.cgIntVal = 0;
+        this.fillLo = 0;
+        this.fillHi = 0;
     }
 
     public void fail(s32 code, char[] name, s32 line) {
@@ -3781,6 +3824,12 @@ class Gen {
             }
             if (this.findClassIdx(n.s1) >= 0) { return n.s1; }
             return null;
+        }
+        if (n.kind == kNIndex()) {
+            /* 数组元素下标：元素类型为类时其静态类型即该类 */
+            Node& ib = n.a;
+            char[] et = this.exprElemTy(funcs, fc, ib);
+            return this.tyClassBase(et);
         }
         if (n.kind == kNMember() || n.kind == kNCall() || n.kind == kNUnary() ||
             n.kind == kNTernary() || n.kind == kNAssign()) {
@@ -5842,7 +5891,9 @@ class Gen {
             bool arrOwned = false;
             if (typeIsArray(s.s2) && s.a != null) {
                 if (s.a.kind == kNNew() && s.a.s2 != null && strEq(s.a.s2, "array")) {
-                    if (s.a.b != null && s.a.b.kind != kNIntLit()) { arrOwned = true; }
+                    /* 字面量是堆数组（长度由元素个数推出）→ 接管块 */
+                    if (s.a.list != null) { arrOwned = true; }
+                    else if (s.a.b != null && s.a.b.kind != kNIntLit()) { arrOwned = true; }
                 } else if (s.a.kind == kNIdent()) {
                     s32 asi = fc.findVarIdx(s.a.s1);
                     if (asi >= 0 && fc.vars[asi].isArrOwned) { arrOwned = true; }
@@ -6148,6 +6199,45 @@ class Gen {
         }
         if (s.kind == kNExprStmt()) {
             Node& e = s.a;
+            /* 丢弃的堆数组（字面量 / new T[非常量] / 返回堆数组的调用）：块归调用方 → 当场释放元素 + 块 */
+            {
+                char[] et = this.exprTy(funcs, fc, e);
+                bool discArr = false;
+                if (et != null && typeIsArray(et)) {
+                    if (e.kind == kNNew()) {
+                        if (e.s2 != null && strEq(e.s2, "array")) {
+                            if (e.list != null) { discArr = true; }
+                            else if (e.b != null && e.b.kind != kNIntLit()) { discArr = true; }
+                        }
+                    } else if (e.kind == kNCall()) {
+                        if (this.callReturnsHeapArray(funcs, e, 0) > 0) { discArr = true; }
+                    }
+                }
+                if (discArr) {
+                    this.genExpr(b, fc, funcs, e);
+                    if (this.err) { return; }
+                    s32 off = fc.alloc(8);
+                    b.putLit("    mov [rbp");
+                    b.num(off);
+                    b.putLit("], rax\n");
+                    s32 sk = this.seq;
+                    this.seq = this.seq + 1;
+                    b.putLit("    test rax, rax\n    jz .Lda");
+                    b.num(sk);
+                    b.putLit("\n");
+                    if (this.arrNeedsElemRelease(et)) {
+                        s32 eid = this.seq;
+                        this.seq = this.seq + 1;
+                        this.emitReleaseElemLoop(b, eid, off, typeElemTy(et), -1);
+                    }
+                    b.putLit("    mov rdi, [rbp");
+                    b.num(off);
+                    b.putLit("]\n    lea rdi, [rdi-8]\n    call __free\n.Lda");
+                    b.num(sk);
+                    b.putLit(":\n");
+                    return;
+                }
+            }
             /* 丢弃的拥有类临时量（调用结果 / new）：无人接管 → 当场动态 drop + __free */
             if (e.kind == kNCall() || e.kind == kNNew()) {
                 char[] et = this.exprTy(funcs, fc, e);
@@ -6642,8 +6732,14 @@ class Gen {
             return;
         }
         if (n.kind == kNIndex()) {
+            Node& ibase = n.a;
+            char[] iet = this.exprElemTy(funcs, fc, ibase);
             s32 esz = this.emitIndexAddr(b, fc, funcs, n);
             if (this.err) { return; }
+            if (iet != null && typeIsFloat(iet)) {
+                if (esz == 4) { b.putLit("    movss xmm0, [rax]\n"); } else { b.putLit("    movsd xmm0, [rax]\n"); }
+                return;
+            }
             if (esz == 1) { b.putLit("    movzx eax, byte ptr [rax]\n"); }
             else if (esz == 2) { b.putLit("    movzx eax, word ptr [rax]\n"); }
             else if (esz == 4) { b.putLit("    mov eax, [rax]\n"); }
@@ -6931,7 +7027,8 @@ class Gen {
             return 4;
         }
         if (n.kind == kNIndex()) {
-            char[] et = this.exprElemTy(funcs, fc, n);
+            Node& ib = n.a;
+            char[] et = this.exprElemTy(funcs, fc, ib);
             return typeFloatWidth(et);
         }
         if (n.kind == kNTernary()) {
@@ -7065,6 +7162,10 @@ class Gen {
     /* 数组分配：字面量长度 → 栈内联（块首存元素个数，返回 块首+8）；运行时长度 → __alloc 堆块
      * 拥有类元素：元素槽为 8B 对象指针，分配后清零 → 未赋值槽在释放循环里按 0 跳过 */
     public void genNewArray(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
+        if (n.list != null) {
+            this.genNewArrayLit(b, fc, funcs, n);
+            return;
+        }
         char[] et = n.s1;
         if (et == null || typeIsArray(et)) {
             this.fail(kCgUnsupported(), et, n.line);
@@ -7130,6 +7231,320 @@ class Gen {
             b.putLit(":\n");
         }
         b.putLit("    jmp .Lod");
+        b.num(loom);
+        b.putLit("\n.Lo");
+        b.num(loom);
+        b.putLit(":\n    mov r8d, ");
+        b.num(n.line);
+        b.putLit("\n    call __oom\n.Lod");
+        b.num(loom);
+        b.putLit(":\n");
+    }
+
+    /* 数组字面量判定：new T[] 后带元素列表 */
+    public bool isArrayLit(Node& n) {
+        if (n == null || n.kind != kNNew()) { return false; }
+        if (n.s2 == null || !strEq(n.s2, "array")) { return false; }
+        return n.list != null;
+    }
+
+    /* 常量整数求值：整数字面量 / 字符字面量 / 一元负号；结果写 cgIntVal */
+    public bool constInt(Node& n) {
+        if (n == null) { return false; }
+        if (n.kind == kNIntLit()) { this.cgIntVal = n.ival; return true; }
+        if (n.kind == kNCharLit()) { this.cgIntVal = n.ival; return true; }
+        if (n.kind == kNUnary() && n.op == kOpMinus()) {
+            Node& o = n.a;
+            if (this.constInt(o)) {
+                this.cgIntVal = 0 - this.cgIntVal;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /* 填充段端点：at 处填充标记的前后各一个显式元素常量值；结果写 fillLo / fillHi */
+    public bool fillSpan(Seq& elems, s32 at) {
+        s32 i = at - 1;
+        while (i >= 0) {
+            Node& q = elems.items[i];
+            if (q.kind != kNArrayFill()) { break; }
+            i = i - 1;
+        }
+        if (i < 0) { return false; }
+        Node& p = elems.items[i];
+        if (!this.constInt(p)) { return false; }
+        this.fillLo = this.cgIntVal;
+        i = at + 1;
+        while (i < elems.n) {
+            Node& q2 = elems.items[i];
+            if (q2.kind != kNArrayFill()) { break; }
+            i = i + 1;
+        }
+        if (i >= elems.n) { return false; }
+        Node& nx = elems.items[i];
+        if (!this.constInt(nx)) { return false; }
+        this.fillHi = this.cgIntVal;
+        return true;
+    }
+
+    public void storeScalarImm(Out& b, s32 esz, s64 v, s32 idx) {
+        s64 off = (s64)idx * (s64)esz;
+        s32 iv = (s32)v;
+        if (esz == 1) {
+            b.putLit("    mov byte ptr [rdx+");
+            b.num64(off);
+            b.putLit("], ");
+            b.num(iv & 255);
+            b.putLit("\n");
+        } else if (esz == 2) {
+            b.putLit("    mov word ptr [rdx+");
+            b.num64(off);
+            b.putLit("], ");
+            b.num(iv & 65535);
+            b.putLit("\n");
+        } else if (esz == 4) {
+            b.putLit("    mov dword ptr [rdx+");
+            b.num64(off);
+            b.putLit("], ");
+            b.num(iv);
+            b.putLit("\n");
+        } else {
+            b.putLit("    mov qword ptr [rdx+");
+            b.num64(off);
+            b.putLit("], ");
+            b.num64(v);
+            b.putLit("\n");
+        }
+    }
+
+    public void storeScalarReg(Out& b, s32 esz, s32 idx, bool needExt) {
+        s64 off = (s64)idx * (s64)esz;
+        if (esz == 1) {
+            b.putLit("    mov byte ptr [rdx+");
+            b.num64(off);
+            b.putLit("], al\n");
+        } else if (esz == 2) {
+            b.putLit("    mov word ptr [rdx+");
+            b.num64(off);
+            b.putLit("], ax\n");
+        } else if (esz == 4) {
+            b.putLit("    mov dword ptr [rdx+");
+            b.num64(off);
+            b.putLit("], eax\n");
+        } else {
+            if (needExt) { b.putLit("    movsxd rax, eax\n"); }
+            b.putLit("    mov qword ptr [rdx+");
+            b.num64(off);
+            b.putLit("], rax\n");
+        }
+    }
+
+    /* 拥有类元素字面量的部分构造清理 handler：释放已构造的 [0, made) 个元素后 __free 数组块并外抛 */
+    public void emitLitPartialHandler(Out& b, s32 id, s32 base, s32 made, char[] elem) {
+        bool hasd = false;
+        if (elem != null && this.tyIsClass(elem) && !this.tyIsCopy(elem)) { hasd = true; }
+        b.putLit("__litf_");
+        b.num(id);
+        b.putLit(":\n    mov rbp, [rdi+8]\n    xor rbx, rbx\n.Llr");
+        b.num(id);
+        b.putLit(":\n    mov rcx, [rbp");
+        b.num(made);
+        b.putLit("]\n    cmp rbx, rcx\n    jge .Lld");
+        b.num(id);
+        b.putLit("\n    mov rax, [rbp");
+        b.num(base);
+        b.putLit("]\n    mov rdi, [rax+rbx*8]\n    test rdi, rdi\n    jz .Lln");
+        b.num(id);
+        b.putLit("\n");
+        if (hasd) {
+            b.putLit("    sub rsp, 16\n    mov [rsp], rbx\n    mov rax, [rdi+8]\n    test rax, rax\n    jz .Lls");
+            b.num(id);
+            b.putLit("\n    call rax\n.Lls");
+            b.num(id);
+            b.putLit(":\n    mov rbx, [rsp]\n    add rsp, 16\n    mov rax, [rbp");
+            b.num(base);
+            b.putLit("]\n    mov rdi, [rax+rbx*8]\n");
+        }
+        b.putLit("    call __free\n.Lln");
+        b.num(id);
+        b.putLit(":\n    add rbx, 1\n    jmp .Llr");
+        b.num(id);
+        b.putLit("\n.Lld");
+        b.num(id);
+        b.putLit(":\n    mov rdi, [rbp");
+        b.num(base);
+        b.putLit("]\n    lea rdi, [rdi-8]\n    call __free\n    jmp __throw_clean\n");
+    }
+
+    /* 释放「调用后没人接管的临时堆数组」：先逐个释放拥有类元素，再 __free 整块；空指针跳过 */
+    public void emitFreeTempArray(Out& b, s32 slot, char[] arrTy) {
+        s32 id = this.seq;
+        this.seq = this.seq + 1;
+        b.putLit("    mov rax, [rbp");
+        b.num(slot);
+        b.putLit("]\n    test rax, rax\n    jz .Lta");
+        b.num(id);
+        b.putLit("\n");
+        if (this.arrNeedsElemRelease(arrTy)) {
+            this.emitReleaseElemLoop(b, id, slot, typeElemTy(arrTy), -1);
+        }
+        b.putLit("    mov rdi, [rbp");
+        b.num(slot);
+        b.putLit("]\n    lea rdi, [rdi-8]\n    call __free\n.Lta");
+        b.num(id);
+        b.putLit(":\n");
+    }
+
+    /* 数组字面量 new T[]{…}：堆数组（长度由元素个数推出），块布局与 new T[n] 一致
+     * 拥有类元素：元素槽清零后逐个构造，中途抛出由 __litf_<id> 清理已构造元素与数组块 */
+    public void genNewArrayLit(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
+        char[] et = n.s1;
+        if (et == null || typeIsArray(et)) {
+            this.fail(kCgUnsupported(), et, n.line);
+            return;
+        }
+        s32 esz = typeSize(et);
+        bool ownedElem = this.tyIsClass(et) && !this.tyIsCopy(et);
+        Seq& elems = n.list;
+        s32 cnt = 0;
+        s32 i = 0;
+        while (i < elems.n) {
+            Node& a = elems.items[i];
+            if (a.kind == kNArrayFill()) {
+                if (this.fillSpan(elems, i) && this.fillHi > this.fillLo) {
+                    cnt = cnt + (s32)(this.fillHi - this.fillLo - 1);
+                }
+                i = i + 1;
+                continue;
+            }
+            cnt = cnt + 1;
+            i = i + 1;
+        }
+        if (cnt <= 0) {
+            b.putLit("    xor eax, eax\n");
+            return;
+        }
+        b.putLit("    mov edi, ");
+        b.num(8 + esz * cnt);
+        b.putLit("\n    call __alloc\n");
+        s32 loom = this.seq;
+        this.seq = this.seq + 1;
+        b.putLit("    test rax, rax\n    jz .Lo");
+        b.num(loom);
+        b.putLit("\n    mov qword ptr [rax], ");
+        b.num(cnt);
+        b.putLit("\n    add rax, 8\n");
+        s32 base = fc.alloc(8);
+        b.putLit("    mov [rbp");
+        b.num(base);
+        b.putLit("], rax\n");
+        if (ownedElem) {
+            s32 z = this.seq;
+            this.seq = this.seq + 1;
+            b.putLit("    mov rdi, [rbp");
+            b.num(base);
+            b.putLit("]\n    mov ecx, ");
+            b.num(cnt);
+            b.putLit("\n.Lz");
+            b.num(z);
+            b.putLit(":\n    mov qword ptr [rdi], 0\n    add rdi, 8\n    sub rcx, 1\n    jnz .Lz");
+            b.num(z);
+            b.putLit("\n");
+            s32 made = fc.alloc(8);
+            b.putLit("    mov qword ptr [rbp");
+            b.num(made);
+            b.putLit("], 0\n");
+            s32 litf = this.seq;
+            this.seq = this.seq + 1;
+            this.framePushes = this.framePushes + 1;
+            b.putLit("    sub rsp, 32\n    mov rax, [r14]\n    mov [rsp], rax\n    mov [rsp+8], rbp\n    lea rax, [rip + __litf_");
+            b.num(litf);
+            b.putLit("]\n    mov [rsp+16], rax\n    mov rax, rsp\n    mov [r14], rax\n");
+            {
+                Out& lref = this.land;
+                this.emitLitPartialHandler(lref, litf, base, made, et);
+            }
+            s32 oidx = 0;
+            i = 0;
+            while (i < elems.n) {
+                Node& a = elems.items[i];
+                if (a.kind == kNArrayFill()) {
+                    i = i + 1;
+                    continue;
+                }
+                if (a.kind == kNIdent() || a.kind == kNMember() || a.kind == kNIndex()) {
+                    this.genMoveOut(b, fc, funcs, a);
+                } else {
+                    this.genExpr(b, fc, funcs, a);
+                }
+                if (this.err) { return; }
+                b.putLit("    mov rdx, [rbp");
+                b.num(base);
+                b.putLit("]\n    mov [rdx+");
+                b.num(oidx * 8);
+                b.putLit("], rax\n    mov qword ptr [rbp");
+                b.num(made);
+                b.putLit("], ");
+                b.num(oidx + 1);
+                b.putLit("\n");
+                oidx = oidx + 1;
+                i = i + 1;
+            }
+            b.putLit("    mov rax, [rsp]\n    mov [r14], rax\n    add rsp, 32\n    mov rax, [rbp");
+            b.num(base);
+            b.putLit("]\n    jmp .Lod");
+            b.num(loom);
+            b.putLit("\n.Lo");
+            b.num(loom);
+            b.putLit(":\n    mov r8d, ");
+            b.num(n.line);
+            b.putLit("\n    call __oom\n.Lod");
+            b.num(loom);
+            b.putLit(":\n");
+            return;
+        }
+        s32 idx = 0;
+        i = 0;
+        while (i < elems.n) {
+            Node& a = elems.items[i];
+            if (a.kind == kNArrayFill()) {
+                if (this.fillSpan(elems, i)) {
+                    s64 v = this.fillLo + 1;
+                    while (v < this.fillHi) {
+                        b.putLit("    mov rdx, [rbp");
+                        b.num(base);
+                        b.putLit("]\n");
+                        this.storeScalarImm(b, esz, v, idx);
+                        v = v + 1;
+                        idx = idx + 1;
+                    }
+                }
+                i = i + 1;
+                continue;
+            }
+            this.genExpr(b, fc, funcs, a);
+            if (this.err) { return; }
+            b.putLit("    mov rdx, [rbp");
+            b.num(base);
+            b.putLit("]\n");
+            if (typeIsFloat(et)) {
+                if (esz == 4) { b.putLit("    movss dword ptr [rdx+"); } else { b.putLit("    movsd qword ptr [rdx+"); }
+                b.num64((s64)idx * (s64)esz);
+                b.putLit("], xmm0\n");
+            } else {
+                bool needExt = false;
+                if (esz == 8) {
+                    if (this.exprWidth(funcs, fc, a) < 8 && !this.isUnsigned(funcs, fc, a)) { needExt = true; }
+                }
+                this.storeScalarReg(b, esz, idx, needExt);
+            }
+            idx = idx + 1;
+            i = i + 1;
+        }
+        b.putLit("    mov rax, [rbp");
+        b.num(base);
+        b.putLit("]\n    jmp .Lod");
         b.num(loom);
         b.putLit("\n.Lo");
         b.num(loom);
@@ -7523,7 +7938,8 @@ class Gen {
             if (isArr) {
                 /* 数组字段：只有新产生的堆数组（new T[非常量] / 返回堆数组的调用）才移交所有权 */
                 if (rhs.kind == kNNew() && rhs.s2 != null && strEq(rhs.s2, "array")) {
-                    if (rhs.b != null && rhs.b.kind != kNIntLit()) { isNewOwn = true; }
+                    if (rhs.list != null) { isNewOwn = true; }
+                    else if (rhs.b != null && rhs.b.kind != kNIntLit()) { isNewOwn = true; }
                 } else if (rhs.kind == kNCall()) {
                     isNewOwn = this.callReturnsHeapArray(funcs, rhs, 0) > 0;
                 }
@@ -7579,6 +7995,35 @@ class Gen {
         s32[] aw = new s32[npush];
         s32[] moveOffs = new s32[npush];
         s32 nmove = 0;
+        /* 临时堆数组实参：调用后没人接管块 → 登记保存槽，调用返回后释放 */
+        s32[] atmp = new s32[npush];
+        i = 0;
+        while (i < npush) {
+            atmp[i] = -1;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < npush) {
+            if (vix >= 0 && i == vix) {
+                i = i + 1;
+                continue;
+            }
+            Node& atarg = args.items[i];
+            char[] aty = this.exprTy(funcs, fc, atarg);
+            if (aty != null && typeIsArray(aty)) {
+                bool heapish = false;
+                if (atarg.kind == kNCall()) {
+                    if (this.callReturnsHeapArray(funcs, atarg, 0) > 0) { heapish = true; }
+                } else if (atarg.kind == kNNew()) {
+                    if (atarg.s2 != null && strEq(atarg.s2, "array")) {
+                        if (atarg.list != null) { heapish = true; }
+                        else if (atarg.b != null && atarg.b.kind != kNIntLit()) { heapish = true; }
+                    }
+                }
+                if (heapish) { atmp[i] = fc.alloc(8); }
+            }
+            i = i + 1;
+        }
         if (vix >= 0) {
             Node& vp = callee.list.items[vix];
             this.emitVarargsPack(b, fc, funcs, args, nargs, vix, vp.s2);
@@ -7630,6 +8075,11 @@ class Gen {
                 if (this.intWidthOfTy(p.s2) >= 8) { iw = 8; }
                 this.genIntExpr(b, fc, funcs, arg, iw);
                 if (this.err) { return; }
+                if (atmp[i] != -1) {
+                    b.putLit("    mov [rbp");
+                    b.num(atmp[i]);
+                    b.putLit("], rax\n");
+                }
                 b.putLit("    mov [rbp");
                 b.num(aslot[i]);
                 b.putLit("], rax\n");
@@ -7719,6 +8169,31 @@ class Gen {
             b.num(rs);
             b.putLit("], rax\n    mov rax, [rsp]\n    mov [r14], rax\n    add rsp, 32\n    mov rax, [rbp");
             b.num(rs);
+            b.putLit("]\n");
+        }
+        /* 释放临时堆数组实参（借用视图入参）：元素 + 整块；结果 rax/xmm0 先保住 */
+        bool anyAt = false;
+        i = 0;
+        while (i < npush) {
+            if (atmp[i] != -1) { anyAt = true; }
+            i = i + 1;
+        }
+        if (anyAt) {
+            s32 ro = fc.alloc(8);
+            b.putLit("    mov [rbp");
+            b.num(ro);
+            b.putLit("], rax\n    sub rsp, 16\n    movsd [rsp], xmm0\n");
+            i = 0;
+            while (i < npush) {
+                if (atmp[i] != -1) {
+                    Node& fa = args.items[i];
+                    char[] fty = this.exprTy(funcs, fc, fa);
+                    this.emitFreeTempArray(b, atmp[i], fty);
+                }
+                i = i + 1;
+            }
+            b.putLit("    movsd xmm0, [rsp]\n    add rsp, 16\n    mov rax, [rbp");
+            b.num(ro);
             b.putLit("]\n");
         }
     }
@@ -7940,6 +8415,7 @@ class Gen {
         if (e.kind == kNNullLit()) { return 1; }
         if (e.kind == kNNew()) {
             if (e.s2 == null || !strEq(e.s2, "array")) { return 0; }
+            if (e.list != null) { return 1; }
             if (e.b != null && e.b.kind != kNIntLit()) { return 1; }
             return 0;
         }

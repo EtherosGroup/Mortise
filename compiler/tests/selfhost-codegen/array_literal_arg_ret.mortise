@@ -1,0 +1,17 @@
+/* 数组字面量作实参 / 返回值：所有权随实参 / 返回值转移 */
+s32 sumOf(s32[] xs) {
+    s32 t = 0;
+    foreach (s32 x in xs) { t = t + x; }
+    return t;
+}
+s32[] makeThree() {
+    return new s32[]{5, 6, 7};
+}
+s32 main() {
+    if (sumOf(new s32[]{10, 20, 30}) != 60) return 1;
+    s32[] three = makeThree();
+    if (three[0] != 5 || three[2] != 7) return 2;
+    s32[] pads = new s32[]{sumOf(three), 1};
+    if (pads[0] != 18) return 3;
+    return 0;
+}
