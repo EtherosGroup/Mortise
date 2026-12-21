@@ -2,7 +2,7 @@
 """阶段 C1 对拍基座：--emit 汇编文本逐字节比对
 
 对照：oracle = mortisec --emit --no-gc --no-opt --no-icf；impl = 自持原型（同参数集）
-语料：compiler/tests/codegen（466 个）与 compiler/tests/stdlib（190 组 .files）
+语料：compiler/tests/codegen（473 个）与 compiler/tests/stdlib（192 组 .files）
 
 用法：
     python3 tests/tools/selfhost-emit-diff.py --inventory
