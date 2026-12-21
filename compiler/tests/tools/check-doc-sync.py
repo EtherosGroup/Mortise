@@ -30,13 +30,15 @@ DOCS = os.path.join(os.path.dirname(ROOT), "docs")
 # --corpus / --allow-oracle-weak-ub（selfhost-shared-diff.py、selfhost-debug-diff.py）；
 # --quick / --full / --jobs / --only / --list（selfhost-all.sh 统一回归入口）；
 # --features / --variant / --limit / --oracle / --selfhost / --json（selfhost-selfcompile.py
-# 阶段 D 就绪度探针；--inventory / --only / --stdlib / --timeout / --keep 已在上面或为主编译器选项）
+# 阶段 D 就绪度探针）；--impl / --compiler / --limit / --verbose（selfhost-stdlib-warnings.py
+# 的 --stdlib / --stdlib-exclude 对拍）；--inventory / --only / --stdlib / --timeout / --keep
+# 已在上面或为主编译器选项
 TOOL_FLAGS = {"--two-paths", "--report", "--deep", "--count", "--seed", "--keep", "--jobs", "--timeout",
               "--harness", "--asan", "--base", "--check-only", "--dead", "--help", "--library",
               "--impl", "--inventory", "--mode", "--impl-icf", "--impl-opt", "--all-supported",
               "--only", "--dump", "--summary", "--default", "--corpus", "--allow-oracle-weak-ub",
               "--quick", "--full", "--list", "--features", "--variant", "--limit", "--oracle",
-              "--selfhost", "--json"}
+              "--selfhost", "--json", "--verbose", "--compiler"}
 
 
 def read(p):
