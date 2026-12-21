@@ -80,7 +80,7 @@ make test-selfhost # 自持原型统一回归（不属 make test；全量 22 项
 make test-selfhost-stdlib-warnings # 自持 sema 的 --stdlib / --stdlib-exclude 对拍（不属 make test；65 文件 + 组合 + 负例）
 ```
 
-`make test` 当前 2692 PASS / 52 SKIP / 0 FAIL
+`make test` 当前 2696 PASS / 52 SKIP / 0 FAIL
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
 | target | 内容 |
