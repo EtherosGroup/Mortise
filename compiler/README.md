@@ -88,6 +88,7 @@ make test-selfhost-stdlib-warnings # 自持 sema 的 --stdlib / --stdlib-exclude
 | `test-lex` / `test-parse` | 词法 / 语法（AST）回归（`tests/fixtures/*.expected`、`*.ast`） |
 | `test-cli` | 构建工具 CLI（`mortise build|check|emit|obj|shared|run`，规范 15.2；子命令须在首位、`-o` 无模式报错、`run`/`build` 在仓库布局下**自动追加随附标准库**、`run` 退出码/程序参数透传、`--stdlib` 显式追加、子命令二进制模式未给 `-o` 时默认输出 `<stem>.elf/.o/.so`、`--gc` 删除不可达顶层函数、`--nil-check` 空指针行号等）；**P0**：程序单元不发射泛型非特化骨架、特化实例照常，库单元仍导出骨架（元数据/ABI 不变）；**ICF**：同形函数体合并（行数下降）、只有立即数不同的体不合并、`-g` 下跳过；**字段级 gc**：未读写的 private 字段从布局删除、带初始值的字段保留；**堆数组返回值所有权**：方法返回/ `null 或堆数组`/ 调用结果直接作实参都在 `--check-leaks` 下 0 泄漏 |
 | `test-sema` | 语义/类型检查回归（`tests/sema/*.mortise` + `.sema` 逐字比对） |
+| `test-own-array-field` | 数组写进字段的所有权移交（`tests/tools/check-own-array-field.py`）：移交后读源变量报 `use of moved value`、先取长度再移交通过、数组形参写进字段是借用视图、正例 `--elf` 运行退出码 0 |
 | `test-codegen` | 码生回归（`--emit` → gcc/ld 托管 ELF → 运行比对退出码） |
 | `test-codegen-elf` | `--elf` 内置汇编器直接出 ELF 回归（不依赖 gcc/ld） |
 | `test-export-extern` | `export` / `extern`（规范 §19）：诊断、`--obj` 简单符号、C/汇编链接、`--lib` 元数据消费与 GC 根（`tests/tools/check-export-extern.py`）；纯算术导出函数省略清理帧、有清理需求对照保留、`dep runtime` 条件化、嵌套块按直接拥有变量决定清理帧/拥有型局部异常回绕析构、纯 while/for/switch 省略循环快照、循环块拥有型局部 break 跨块析构、`examples/kernel-min` 经 gcc/ld 重新链接 |

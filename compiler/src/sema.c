@@ -8388,6 +8388,9 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                 struct mc_sym *ls = find_sym(s->cur, ((struct mc_ident *)a->l)->name);
                 note_array_ownership(s, ls && ls->kind == SYM_VAR ? ls : NULL, l, a->r);
             }
+            /* 数组写进**字段**：码生置字段掩码并清源槽（块所有权移交字段）→ 源变量失效 */
+            if (l && l->tkind == MT_ARRAY && a->l->kind == MCN_MEMBER && a->r->kind == MCN_IDENT)
+                move_array_if_owned(s, a->r);
             /* 赋值目标被整体替换 ⇒ 右值求值/移动记账期间记录的**目标子树内**路径
              * 随之失效（典型：链表遍历 `cur = cur.next;` —— 右值移动 cur.next、
              * 随后 cur 指向新对象）；在 move_place 之后清；路径又登记回来 */
