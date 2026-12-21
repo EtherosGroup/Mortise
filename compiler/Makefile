@@ -3083,9 +3083,19 @@ test-elf-weak:
 test-selfhost: $(BIN)
 	@bash tests/tools/selfhost-all.sh $(SELFHOST_ARGS)
 
+# ---- 自持 sema 的 --stdlib / --stdlib-exclude 对拍（不属 make test）：65 个 stdlib 文件 + 组合 + 负例 ----
+SELFHOST_SEMA      := build/selfhost-sema
+STDLIB_MORTISE_SRC := $(wildcard ../stdlib/mortise/*.mortise) $(wildcard ../stdlib/mortise/*/*.mortise) $(wildcard ../stdlib/mortise/*/*/*.mortise)
+
+$(SELFHOST_SEMA): $(BIN) selfhost/sema.mortise $(STDLIB_MORTISE_SRC)
+	./$(BIN) --elf --stdlib ../stdlib/mortise selfhost/sema.mortise -o $@
+
+test-selfhost-stdlib-warnings: $(SELFHOST_SEMA)
+	@python3 tests/tools/selfhost-stdlib-warnings.py --check --impl $(SELFHOST_SEMA)
+
 clean:
 	rm -rf build
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-asm-builtin test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync test-size-types check-coverage test-fuzz test-freestanding test-selfhost
+.PHONY: all test check-asan test-cli test-asm test-asm-builtin test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync test-size-types check-coverage test-fuzz test-freestanding test-selfhost test-selfhost-stdlib-warnings
