@@ -1,0 +1,18 @@
+class Elem {
+    self s32[] p;
+    Elem(s32[] t) { this.p = t; }
+    ~Elem() { this.p[0] = this.p[0] + 1; }
+}
+/* 回归：运行时数组 `new Elem[n]` 持有拥有类元素，出作用域时须逐元素析构（~dtor）再 __free 块
+ * 旧实现只 __free 块、不调用元素析构 → 元素内部资源（此处借 a 作副作用）泄漏 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    s32 n = 2;
+    {
+        Elem[] es = new Elem[n];
+        es[0] = new Elem(a);
+        es[1] = new Elem(a);
+    }   /* 逐元素析构：es[0]、es[1] 各 a[0]+1 → 2 */
+    return a[0];   /* 2＝已逐元素释放；0＝泄漏 */
+}
