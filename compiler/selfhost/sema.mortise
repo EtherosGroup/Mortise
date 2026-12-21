@@ -3,6 +3,8 @@
  *
  * 输出口径与 mortisec --check 一致：sema error 行、semantic check failed 汇总、semantic check passed、退出码
  * 对拍: compiler/tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema
+ *       compiler/tests/tools/selfhost-stdlib-warnings.py --check --impl build/selfhost-sema
+ * --stdlib <目录> / --stdlib-exclude <文件>：与 mortisec 同口径（递归扫描、路径排序、旧根归一、realpath 排除）
  * 覆盖: 未定义标识符 / 未定义函数 / 未知类型 / 重复声明四类；注解声明父链与泛型要求诊断
  *       成员解析（字段/方法/枚举常量存在性、类名作值、类型参数成员）与注解使用点诊断
  *       声明层（命名空间/包/库/导入、copy 类字段、析构签名、construct 上下文、
@@ -24687,6 +24689,297 @@ s32 runSema(char[] path, s32 pathLen, s32 json, Seq& libFiles, s32 warnOn, s32 w
     return emitText(s);
 }
 
+
+/* ---------- --stdlib / --stdlib-exclude ---------- */
+
+/* argv 复制并 NUL 收尾 */
+char[] argText(char** args, s32 i) {
+    s32 n = argLength(args, i);
+    char[] src = argCopy(args, i);
+    char[] out = new char[n + 1];
+    s32 k = 0;
+    while (k < n) { out[k] = src[k]; k = k + 1; }
+    out[n] = 0;
+    return out;
+}
+
+/* C 版拼接：`<dir>/<name>`（目录尾斜杠原样保留） */
+char[] spathJoin(char[] dir, char[] names, s32 start, s32 nlen) {
+    s32 dn = slen(dir);
+    char[] out = new char[dn + nlen + 2];
+    s32 i = 0;
+    while (i < dn) { out[i] = dir[i]; i = i + 1; }
+    out[i] = '/';
+    i = i + 1;
+    s32 k = 0;
+    while (k < nlen) { out[i + k] = names[start + k]; k = k + 1; }
+    out[i + nlen] = 0;
+    return out;
+}
+
+/* 目录项名是否以 .mortise 结尾（长度须大于 8） */
+bool spathIsMortiseName(char[] names, s32 start, s32 nlen) {
+    if (nlen <= 8) { return false; }
+    s32 at = start + nlen - 8;
+    return names[at] == '.' && names[at + 1] == 'm' && names[at + 2] == 'o' &&
+           names[at + 3] == 'r' && names[at + 4] == 't' && names[at + 5] == 'i' &&
+           names[at + 6] == 's' && names[at + 7] == 'e';
+}
+
+/* 递归扫描 C 版口径：跳过点开头项与符号链接，目录深度 ≤8，上限 512 个文件 */
+void spathScanDir(char[] dir, s32 depth, Seq& files, s32* overflow) {
+    if (depth > 8) { return; }
+    char[] probe = new char[1];
+    s32 total = listDir(dir, probe, 1000000000);
+    if (total <= 0) { return; }
+    if (total > 8388607) { return; }
+    s32 nameCap = total * 256 + 1;
+    char[] names = new char[nameCap];
+    s32 n = listDir(dir, names, total);
+    if (n < 0) { return; }
+    s32 off = 0;
+    s32 i = 0;
+    while (i < n && off < nameCap) {
+        s32 start = off;
+        while (off < nameCap && names[off] != 0) { off = off + 1; }
+        s32 nlen = off - start;
+        if (off < nameCap) { off = off + 1; }
+        if (nlen > 0 && names[start] != '.') {
+            char[] child = spathJoin(dir, names, start, nlen);
+            Stat meta = lstat(child);
+            if (meta != null) {
+                if (meta.isDir) {
+                    spathScanDir(child, depth + 1, files, overflow);
+                } else if (meta.isFile && spathIsMortiseName(names, start, nlen)) {
+                    if (files.n >= 512) {
+                        *overflow = 1;
+                    } else {
+                        s32 clen = slen(child);
+                        Node fn = new Node();
+                        fn.ival = clen;
+                        fn.s1 = child;
+                        files.add(fn);
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+
+/* strcmp 无符号字节序 */
+s32 spathCmp(char[] a, char[] b) {
+    s32 an = slen(a);
+    s32 bn = slen(b);
+    s32 i = 0;
+    while (i < an && i < bn) {
+        s32 ca = (s32)a[i] & 255;
+        s32 cb = (s32)b[i] & 255;
+        if (ca != cb) { return ca < cb ? -1 : 1; }
+        i = i + 1;
+    }
+    if (an == bn) { return 0; }
+    return an < bn ? -1 : 1;
+}
+
+/* C 版 realpath：存在时取规范绝对路径（解析符号链接、去尾斜杠），失败时保留原串 */
+char[] spathCanon(char[] path) {
+    s32 n = slen(path);
+    char[] p = new char[n + 1];
+    s32 i = 0;
+    while (i < n) { p[i] = path[i]; i = i + 1; }
+    p[n] = 0;
+    s32 fd = sys::open(p, 2097152);
+    if (fd < 0) {
+        char[] keep = new char[n + 1];
+        s32 q0 = 0;
+        while (q0 < n) { keep[q0] = path[q0]; q0 = q0 + 1; }
+        keep[n] = 0;
+        return keep;
+    }
+    char[] q = new char[64];
+    s32 qn = 0;
+    char[] pre = "/proc/self/fd/";
+    foreach (char c in pre) { q[qn] = c; qn = qn + 1; }
+    s32 x = fd;
+    char[] digs = new char[16];
+    s32 dn = 0;
+    while (x > 0) {
+        digs[dn] = (char)(48 + (x % 10));
+        dn = dn + 1;
+        x = x / 10;
+    }
+    if (dn == 0) { digs[0] = '0'; dn = 1; }
+    s32 k = dn - 1;
+    while (k >= 0) { q[qn] = digs[k]; qn = qn + 1; k = k - 1; }
+    q[qn] = 0;
+    char[] buf = new char[4097];
+    s64 r = (s64)sys::invoke(89, (u64)&q[0], (u64)&buf[0], 4096, 0, 0, 0);
+    sys::close(fd);
+    if (r <= 0) { return copyRange(path, 0, n); }
+    s32 rn = (s32)r;
+    if (rn > 4096) { rn = 4096; }
+    return copyRange(buf, 0, rn);
+}
+
+/* 排除列表比较：realpath 归一后的规范路径 */
+bool spathIsExcluded(Seq& excludes, char[] path) {
+    if (excludes == null || excludes.n == 0) { return false; }
+    char[] norm = spathCanon(path);
+    s32 i = 0;
+    while (i < excludes.n) {
+        Node& ex = excludes.items[i];
+        if (ex != null && ex.s1 != null && strEq(ex.s1, norm)) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+/* 输入去重：原串比较 */
+bool spathInputHas(Seq& paths, char[] path) {
+    s32 i = 0;
+    while (i < paths.n) {
+        Node& e = paths.items[i];
+        if (e != null && e.s1 != null && strEq(e.s1, path)) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+/* 旧根 `…/mortise/lang` 向上归一为 `…/mortise`（父目录确有 *.mortise 时） */
+char[] spathLegacyDir(char[] dirIn, bool* upgraded) {
+    *upgraded = false;
+    s32 n = slen(dirIn);
+    s32 end = n;
+    while (end > 1 && dirIn[end - 1] == '/') { end = end - 1; }
+    s32 slash = -1;
+    s32 i = end - 1;
+    while (i >= 0) {
+        if (dirIn[i] == '/') { slash = i; break; }
+        i = i - 1;
+    }
+    s32 leafStart = slash + 1;
+    s32 leafLen = end - leafStart;
+    bool isLang = leafLen == 4 && dirIn[leafStart] == 'l' && dirIn[leafStart + 1] == 'a' &&
+                  dirIn[leafStart + 2] == 'n' && dirIn[leafStart + 3] == 'g';
+    if (!isLang || slash <= 0) { return copyRange(dirIn, 0, n); }
+    s32 pEnd = slash;
+    s32 pSlash = -1;
+    s32 p = pEnd - 1;
+    while (p >= 0) {
+        if (dirIn[p] == '/') { pSlash = p; break; }
+        p = p - 1;
+    }
+    s32 pLeafStart = pSlash + 1;
+    s32 pLeafLen = pEnd - pLeafStart;
+    bool isMortise = pLeafLen == 7 && dirIn[pLeafStart] == 'm' && dirIn[pLeafStart + 1] == 'o' &&
+                     dirIn[pLeafStart + 2] == 'r' && dirIn[pLeafStart + 3] == 't' &&
+                     dirIn[pLeafStart + 4] == 'i' && dirIn[pLeafStart + 5] == 's' &&
+                     dirIn[pLeafStart + 6] == 'e';
+    if (!isMortise) { return copyRange(dirIn, 0, n); }
+    char[] parent = copyRange(dirIn, 0, pEnd);
+    Seq probeFiles = new Seq(4);
+    s32 ov = 0;
+    spathScanDir(parent, 0, probeFiles, &ov);
+    if (probeFiles.n == 0) { return copyRange(dirIn, 0, n); }
+    *upgraded = true;
+    return parent;
+}
+
+/* 追加一个 --stdlib 目录：归一、扫描、排序、排除、去重、并入输入 */
+s32 spathAppendStdlib(char[] dirIn, Seq& paths, Seq& excludes) {
+    bool upgraded = false;
+    char[] dir = spathLegacyDir(dirIn, &upgraded);
+    if (upgraded) {
+        Out w = new Out(256);
+        w.putLit("warning: --stdlib: '");
+        w.putStr(dirIn);
+        w.putLit("' is the pre-layering root (only the core layer lives there); using the parent '");
+        w.putStr(dir);
+        w.putLit("' instead\n");
+        sys::write(2, w.d, w.n);
+    }
+    Stat top = stat(dir);
+    if (top == null || !top.isDir) {
+        Out e = new Out(256);
+        e.putLit("error: --stdlib: cannot open directory '");
+        e.putStr(dir);
+        e.putLit("'\n");
+        sys::write(2, e.d, e.n);
+        return 2;
+    }
+    Seq files = new Seq(64);
+    s32 overflow = 0;
+    spathScanDir(dir, 0, files, &overflow);
+    if (overflow != 0) {
+        Out w2 = new Out(256);
+        w2.putLit("warning: --stdlib: more than 512 *.mortise files under '");
+        w2.putStr(dir);
+        w2.putLit("'; only the first 512 are used\n");
+        sys::write(2, w2.d, w2.n);
+    }
+    if (files.n == 0) {
+        Out e2 = new Out(256);
+        e2.putLit("error: --stdlib: no *.mortise in '");
+        e2.putStr(dir);
+        e2.putLit("' (searched subdirectories too)\n");
+        sys::write(2, e2.d, e2.n);
+        return 2;
+    }
+    /* 完整路径排序（选择排序；只读扫描结果、构造新的有序 Seq） */
+    Seq sorted = new Seq(files.n + 8);
+    bool[] used = new bool[files.n + 1];
+    s32 uq = 0;
+    while (uq < files.n) {
+        used[uq] = false;
+        uq = uq + 1;
+    }
+    s32 sk = 0;
+    while (sk < files.n) {
+        s32 best = -1;
+        s32 sj2 = 0;
+        while (sj2 < files.n) {
+            if (!used[sj2]) {
+                if (best < 0) {
+                    best = sj2;
+                } else {
+                    if (spathCmp(files.items[sj2].s1, files.items[best].s1) < 0) { best = sj2; }
+                }
+            }
+            sj2 = sj2 + 1;
+        }
+        used[best] = true;
+        Node entry = new Node();
+        Node& raw = files.items[best];
+        s32 rawn = slen(raw.s1);
+        entry.ival = rawn;
+        entry.s1 = copyRange(raw.s1, 0, rawn);
+        sorted.add(entry);
+        sk = sk + 1;
+    }
+    s32 i = 0;
+    while (i < sorted.n) {
+        Node& fn = sorted.items[i];
+        i = i + 1;
+        if (spathIsExcluded(excludes, fn.s1)) { continue; }
+        if (spathInputHas(paths, fn.s1)) { continue; }
+        if (paths.n >= 4096) {
+            Out e3 = new Out(128);
+            e3.putLit("error: too many input files (--stdlib adds ");
+            e3.num(sorted.n);
+            e3.putLit(")\n");
+            sys::write(2, e3.d, e3.n);
+            return 2;
+        }
+        s32 pnlen = slen(fn.s1);
+        Node pn = new Node();
+        pn.ival = pnlen;
+        pn.s1 = copyRange(fn.s1, 0, pnlen);
+        paths.add(pn);
+    }
+    return 0;
+}
+
 void semaEntry(SemaCtx& c) {
     if (c.inputs != null && c.inputs.n > 1) {
         Seq& ins = c.inputs;
@@ -24712,6 +25005,8 @@ s32 main(char** args) {
     s32 n = argsCount(args);
     Seq paths = new Seq(4);
     Seq libs = new Seq(4);
+    Seq stdlibDirs = new Seq(4);
+    Seq excludes = new Seq(8);
     while (ai < n) {
         if (argIs(args, ai, "--diagnostics-json")) {
             json = 1;
@@ -24732,8 +25027,8 @@ s32 main(char** args) {
                 sys::write(2, eo.d, eo.n);
                 return 2;
             }
-            s32 el = argLength(args, ai);
-            char[] ev = argCopy(args, ai);
+            char[] ev = argText(args, ai);
+            s32 el = slen(ev);
             bool okEd = (el == 1 && ev[0] == '1') ||
                         ((el == 4) && ev[0] == '2' && ev[1] == '0' && ev[2] == '2' && ev[3] == '6');
             if (!okEd) {
@@ -24745,23 +25040,87 @@ s32 main(char** args) {
                 return 2;
             }
         } else if (argIs(args, ai, "--check")) {
+        } else if (argIs(args, ai, "--stdlib")) {
+            ai = ai + 1;
+            if (ai >= n) {
+                Out eo = new Out(64);
+                eo.putLit("--stdlib requires a directory\n");
+                sys::write(2, eo.d, eo.n);
+                return 2;
+            }
+            if (stdlibDirs.n >= 8) {
+                Out eo2 = new Out(64);
+                eo2.putLit("too many --stdlib (max 8)\n");
+                sys::write(2, eo2.d, eo2.n);
+                return 2;
+            }
+            Node sn = new Node();
+            sn.s1 = argText(args, ai);
+            sn.ival = slen(sn.s1);
+            stdlibDirs.add(sn);
+        } else if (argIs(args, ai, "--stdlib-exclude")) {
+            ai = ai + 1;
+            if (ai >= n) {
+                Out eo = new Out(64);
+                eo.putLit("--stdlib-exclude requires a path\n");
+                sys::write(2, eo.d, eo.n);
+                return 2;
+            }
+            char[] exRaw = argText(args, ai);
+            if (slen(exRaw) > 0) {
+                if (excludes.n >= 64) {
+                    Out ew = new Out(256);
+                    ew.putLit("warning: too many --stdlib-exclude (max 64); ignoring '");
+                    ew.putStr(exRaw);
+                    ew.putLit("'\n");
+                    sys::write(2, ew.d, ew.n);
+                } else {
+                    Node en = new Node();
+                    en.s1 = spathCanon(exRaw);
+                    en.ival = slen(en.s1);
+                    excludes.add(en);
+                }
+            }
         } else if (argIs(args, ai, "--lib")) {
             ai = ai + 1;
-            if (ai < n) {
-                s32 ll = argLength(args, ai);
-                Node lb = new Node();
-                lb.s1 = argCopy(args, ai);
-                lb.ival = ll;
-                libs.add(lb);
+            if (ai >= n) {
+                Out eo = new Out(64);
+                eo.putLit("--lib requires a path or library name\n");
+                sys::write(2, eo.d, eo.n);
+                return 2;
             }
+            if (libs.n >= 128) {
+                Out eo2 = new Out(64);
+                eo2.putLit("too many --lib (max 128)\n");
+                sys::write(2, eo2.d, eo2.n);
+                return 2;
+            }
+            s32 ll = argLength(args, ai);
+            Node lb = new Node();
+            lb.s1 = argText(args, ai);
+            lb.ival = ll;
+            libs.add(lb);
         } else {
             s32 pl = argLength(args, ai);
+            if (paths.n >= 4096) {
+                Out eo = new Out(64);
+                eo.putLit("too many input files\n");
+                sys::write(2, eo.d, eo.n);
+                return 2;
+            }
             Node in = new Node();
-            in.s1 = argCopy(args, ai);
+            in.s1 = argText(args, ai);
             in.ival = pl;
             paths.add(in);
         }
         ai = ai + 1;
+    }
+    s32 di = 0;
+    while (di < stdlibDirs.n) {
+        Node& dn = stdlibDirs.items[di];
+        s32 sr = spathAppendStdlib(dn.s1, paths, excludes);
+        if (sr != 0) { return sr; }
+        di = di + 1;
     }
     if (paths.n < 1) {
         sys::write(2, "usage: selfhost-sema [--diagnostics-json] [--warnings [--warnings-as-errors]] <file.mortise>...\n", 96);
