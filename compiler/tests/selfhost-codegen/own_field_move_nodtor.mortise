@@ -1,0 +1,20 @@
+class X {
+    self s32 v;
+    X(s32 x) { this.v = x; }
+}
+class W {
+    self X f;
+    W(X x) { this.f = x; }    /* 形参 x 按值接收所有权 → move 进字段 f */
+}
+/* 回归：无析构拥有类经**形参**move 进字段时，字段必须真正拥有该对象
+ * 旧实现里无析构类形参不被标为拥有 → 字段掩码位未置 → `in` 出块即被释放，
+ * 而 w.f 仍指向它 → 后续同尺寸分配复用该块，w.f.v 变成新值（悬空字段） */
+s32 main(char** args) {
+    W w = new W(new X(1));
+    {
+        X in = new X(7);
+        w = new W(in);        /* in move 进 w.f（经构造器形参） */
+    }                         /* in 槽已置 0：不释放；对象归 w.f 所有 */
+    X other = new X(99);      /* 若 in 已被提前释放，此对象复用该块 → w.f.v 被污染 */
+    return w.f.v;             /* 7＝字段真正拥有；99＝悬空（提前释放后块被复用） */
+}

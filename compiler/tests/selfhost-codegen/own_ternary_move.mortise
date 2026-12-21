@@ -1,0 +1,19 @@
+class Inner {
+    self s32[] p;
+    Inner(s32[] t) { this.p = t; }
+    ~Inner() { this.p[0] = this.p[0] + 1; }
+}
+void take(Inner x) { }
+/* 回归：三元表达式按值传参 = 只把**被选中分支**的所有权移出（另一分支仍归原变量）
+ * 旧实现不处理三元 → 被调方释放选中分支的对象，而原变量出作用域又释放一次 → 重复析构 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    s32 c = 1;
+    {
+        Inner x = new Inner(a);
+        Inner y = new Inner(a);
+        take(c != 0 ? x : y);    /* 选中 x：x 移出并析构一次；y 未动 */
+    }                            /* 出块：x 已移出（跳过）→ y 析构一次 */
+    return a[0];   /* 2＝正确（take 1 + y 1）；3＝x 未移出（重复析构）；1＝y 未析构 */
+}

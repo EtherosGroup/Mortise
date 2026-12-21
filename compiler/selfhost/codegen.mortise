@@ -31,6 +31,7 @@
  *           数组字面量 new T[]{…}（显式元素 / 逗号填充段 / 空字面量 / 拥有类元素 __litf_ 部分构造清理帧）、
  *           foreach 临时数组（字面量 / new T[非常量] 堆 / new T[常量] 栈）登记为循环作用域拥有变量、
  *           拥有类元素按值移出到逐轮拥有型循环变量
+ *           place 移出（成员 / 下标 / 三元分支 / 转换）、拥有局部覆盖释放、同一 place 自赋值跳过、临时方法接收者清理帧 __recvf_*
  * 输入约束: 单文件或多文件（不同词干）；无 namespace/import；类/接口跨文件不可见；参数按 SysV 寄存器与栈传递；main 返回 s32
  * 表达式宽度: 按 C 版 expr_int_width；s64/u64/f64/指针/数组/类为 8 字节，bool/char 1 字节，s32 4 字节
  * 字符串池: 按原始字面量去重，标签按首次出现递增；池项为 len 头 + .LS 标签 + 字节与结尾 0，逆序发射
@@ -3063,6 +3064,7 @@ class Gen {
     public s32 nmeta;
     public s32 lmetaCap;
     public s32 framePushes;
+    public char[] recvTyF;
     public s64 cgIntVal;
     public s64 fillLo;
     public s64 fillHi;
@@ -3117,6 +3119,7 @@ class Gen {
         this.lmetaRestores = new s32[this.lmetaCap];
         this.nmeta = 0;
         this.framePushes = 0;
+        this.recvTyF = null;
         this.cgIntVal = 0;
         this.fillLo = 0;
         this.fillHi = 0;
@@ -3851,6 +3854,14 @@ class Gen {
             return n.s1;
         }
         if (n.kind == kNCast()) { return n.s2; }
+        if (n.kind == kNTernary()) {
+            /* 两分支同类型：取有类型的一支 */
+            Node& ta = n.b;
+            char[] t0 = this.exprTy(funcs, fc, ta);
+            if (t0 != null) { return t0; }
+            Node& tc = n.c;
+            return this.exprTy(funcs, fc, tc);
+        }
         if (n.kind == kNIdent()) {
             s32 vi = fc.findVarIdx(n.s1);
             if (vi >= 0) {
@@ -5884,6 +5895,9 @@ class Gen {
                         Node& init = s.a;
                         s32 si = fc.findVarIdx(init.s1);
                         if (si >= 0 && fc.vars[si].isOwnedCls) { initOwned = true; }
+                    } else {
+                        Node& pinit = s.a;
+                        if (this.exprYieldsOwnership(funcs, fc, pinit)) { initOwned = true; }
                     }
                 }
                 v.isOwnedCls = initOwned;
@@ -5932,7 +5946,13 @@ class Gen {
                 } else {
                     s32 w = 4;
                     if (isWide) { w = 8; }
-                    this.genIntExpr(b, fc, funcs, init, w);
+                    bool initMove = false;
+                    if (ownsCls && this.exprNeedsMoveOut(funcs, fc, init)) { initMove = true; }
+                    if (initMove) {
+                        this.genMoveOut(b, fc, funcs, init);
+                    } else {
+                        this.genIntExpr(b, fc, funcs, init, w);
+                    }
                     if (this.err) { return; }
                     b.putLit("    mov ");
                     this.putOff(b, off);
@@ -7892,9 +7912,86 @@ class Gen {
         b.putLit("]\n");
     }
 
+    /* 拥有类（非 copy）静态类型判定 */
+    public bool exprIsOwningClass(Seq& funcs, FnCtx& fc, Node& n) {
+        char[] t = this.exprTy(funcs, fc, n);
+        if (t == null) { return false; }
+        return this.tyIsClass(t) && !this.tyIsCopy(t);
+    }
+
+    /* 表达式按值取用是否交出所有权：new / 调用 / 成员 / 下标 / 被拥有变量 / 三元两支 / 转换操作数 */
+    public bool exprYieldsOwnership(Seq& funcs, FnCtx& fc, Node& n) {
+        if (n == null) { return false; }
+        if (n.kind == kNNew() || n.kind == kNCall() || n.kind == kNMember() || n.kind == kNIndex()) { return true; }
+        if (n.kind == kNIdent()) {
+            s32 vi = fc.findVarIdx(n.s1);
+            if (vi < 0) { return false; }
+            Var& v = fc.vars[vi];
+            return this.varOwns(v);
+        }
+        if (n.kind == kNTernary()) {
+            Node& a = n.b;
+            Node& c = n.c;
+            return this.exprYieldsOwnership(funcs, fc, a) && this.exprYieldsOwnership(funcs, fc, c);
+        }
+        if (n.kind == kNCast()) {
+            Node& ca = n.a;
+            return this.exprYieldsOwnership(funcs, fc, ca);
+        }
+        return false;
+    }
+
+    /* 按值取用拥有类语境下是否需要当场移出：成员 / 下标 / 三元 / 转换 */
+    public bool exprNeedsMoveOut(Seq& funcs, FnCtx& fc, Node& n) {
+        if (n == null) { return false; }
+        if (n.kind != kNMember() && n.kind != kNIndex() && n.kind != kNTernary() && n.kind != kNCast()) { return false; }
+        return this.exprIsOwningClass(funcs, fc, n);
+    }
+
+    /* 同一 place 的自赋值判定（this.f / 同名变量） */
+    public bool sameMemberPlace(Node& l, Node& r) {
+        if (l == null || r == null) { return false; }
+        if (l.kind != kNMember() || r.kind != kNMember()) { return false; }
+        if (l.s1 == null || r.s1 == null) { return false; }
+        if (!strEq(l.s1, r.s1)) { return false; }
+        Node& lo = l.a;
+        Node& ro = r.a;
+        if (lo == null || ro == null) { return false; }
+        if (lo.kind == kNThis() && ro.kind == kNThis()) { return true; }
+        if (lo.kind == kNIdent() && ro.kind == kNIdent()) { return strEq(lo.s1, ro.s1); }
+        return false;
+    }
+
     /* 按值取用拥有类 place：读出对象指针并把该位置移出（清掩码位并置 0 字段/元素槽）；结果在 rax */
     public void genMoveOut(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
         if (n == null) { return; }
+        if (n.kind == kNTernary()) {
+            /* 三元按分支各自移出：只把被选中分支的所有权移出 */
+            Node& cond = n.a;
+            Node& yes = n.b;
+            Node& no = n.c;
+            this.genExpr(b, fc, funcs, cond);
+            if (this.err) { return; }
+            b.putLit("    test eax, eax\n");
+            s32 lfalse = this.newLabel();
+            s32 lend = this.newLabel();
+            b.putLit("    jz .L");
+            b.num(lfalse);
+            b.putLit("\n");
+            this.genMoveOut(b, fc, funcs, yes);
+            if (this.err) { return; }
+            b.putLit("    jmp .L");
+            b.num(lend);
+            b.putLit("\n.L");
+            b.num(lfalse);
+            b.putLit(":\n");
+            this.genMoveOut(b, fc, funcs, no);
+            if (this.err) { return; }
+            b.putLit(".L");
+            b.num(lend);
+            b.putLit(":\n");
+            return;
+        }
         if (n.kind == kNCast()) {
             Node& oa = n.a;
             this.genMoveOut(b, fc, funcs, oa);
@@ -7948,6 +8045,21 @@ class Gen {
             b.putLit("\n    add rcx, rax\n    mov rdx, [rcx]\n    mov qword ptr [rcx], 0\n    mov rax, rdx\n");
             return;
         }
+        if (n.kind == kNIdent()) {
+            /* 变量移出：取值后置 0 槽位（仅拥有资源的变量） */
+            this.genExpr(b, fc, funcs, n);
+            if (this.err) { return; }
+            s32 vi = fc.findVarIdx(n.s1);
+            if (vi >= 0) {
+                Var& iv = fc.vars[vi];
+                if (this.varOwns(iv)) {
+                    b.putLit("    mov qword ptr ");
+                    this.putOff(b, iv.off);
+                    b.putLit(", 0\n");
+                }
+            }
+            return;
+        }
         this.genExpr(b, fc, funcs, n);
     }
 
@@ -7987,7 +8099,8 @@ class Gen {
         }
         this.genExpr(b, fc, funcs, obj);
         if (this.err) { return; }
-        bool relf = typeIsArray(fd.ty) || (this.tyIsClass(fd.ty) && !this.tyIsCopy(fd.ty));
+        bool selfAssign = this.sameMemberPlace(lhs, rhs);
+        bool relf = !selfAssign && (typeIsArray(fd.ty) || (this.tyIsClass(fd.ty) && !this.tyIsCopy(fd.ty)));
         if (relf) {
             s32 objo = fc.alloc(8);
             b.putLit("    mov [rbp");
@@ -8018,7 +8131,7 @@ class Gen {
         else if (fd.size == 2) { b.putLit("ax\n"); }
         else if (fd.size == 4) { b.putLit("eax\n"); }
         else { b.putLit("rax\n"); }
-        if (c.hasMask) {
+        if (c.hasMask && !selfAssign) {
             s32 bit = 1 << fd.idx;
             bool isArr = typeIsArray(fd.ty);
             bool isObj = isArr || (this.tyIsClass(fd.ty) && !this.tyIsCopy(fd.ty));
@@ -8066,7 +8179,8 @@ class Gen {
     }
 
     /* directCall：super.method 走父类实现静态调用，其余实例方法经虚表槽分派 */
-    public void emitDirectCall(Out& b, FnCtx& fc, Seq& funcs, Node& call, Node& callee, char[] sym, bool isMethod, bool directCall, s32 recvOff) {
+    public void emitDirectCall(Out& b, FnCtx& fc, Seq& funcs, Node& call, Node& callee, char[] sym, bool isMethod, bool directCall, s32 recvOff, s32 recvTmp, s32 recvFrame) {
+        char[] recvTy = this.recvTyF;
         Seq& args = call.list;
         s32 nargs = 0;
         if (call.list != null) { nargs = call.list.n; }
@@ -8087,6 +8201,21 @@ class Gen {
         }
         s32 npush = nargs;
         if (vix >= 0) { npush = vix + 1; }
+        /* 拥有类形参的 place 实参：调用点当场移出该位置的所有权 */
+        bool[] pmove = new bool[npush];
+        i = 0;
+        while (i < npush) {
+            pmove[i] = false;
+            if (!(vix >= 0 && i == vix)) {
+                Node& parg = args.items[i];
+                Node& ppar = callee.list.items[i];
+                if (this.tyIsClass(ppar.s2) && !this.tyIsCopy(ppar.s2) &&
+                    this.exprNeedsMoveOut(funcs, fc, parg)) {
+                    pmove[i] = true;
+                }
+            }
+            i = i + 1;
+        }
         s32[] aslot = new s32[npush];
         s32[] aw = new s32[npush];
         s32[] moveOffs = new s32[npush];
@@ -8169,7 +8298,11 @@ class Gen {
             } else {
                 s32 iw = 4;
                 if (this.intWidthOfTy(p.s2) >= 8) { iw = 8; }
-                this.genIntExpr(b, fc, funcs, arg, iw);
+                if (pmove[i]) {
+                    this.genMoveOut(b, fc, funcs, arg);
+                } else {
+                    this.genIntExpr(b, fc, funcs, arg, iw);
+                }
                 if (this.err) { return; }
                 if (atmp[i] != -1) {
                     b.putLit("    mov [rbp");
@@ -8254,6 +8387,28 @@ class Gen {
             b.putLit("    add rsp, ");
             b.num((nstack + pad) * 8);
             b.putLit("\n");
+        }
+        if (recvTmp != -1) {
+            s32 ro = fc.alloc(8);
+            b.putLit("    mov [rbp");
+            b.num(ro);
+            b.putLit("], rax\n    sub rsp, 16\n    movsd [rsp], xmm0\n");
+            Var rt = new Var();
+            rt.off = recvTmp;
+            rt.ty = recvTy;
+            rt.isOwnedCls = true;
+            this.emitDestroyVar(b, rt);
+            b.putLit("    movsd xmm0, [rsp]\n    add rsp, 16\n    mov rax, [rbp");
+            b.num(ro);
+            b.putLit("]\n");
+        }
+        if (recvFrame >= 0) {
+            s32 rs = fc.alloc(8);
+            b.putLit("    mov [rbp");
+            b.num(rs);
+            b.putLit("], rax\n    mov rax, [rsp]\n    mov [r14], rax\n    add rsp, 32\n    mov rax, [rbp");
+            b.num(rs);
+            b.putLit("]\n");
         }
         if (vix >= 0) {
             this.emitVarargsFree(b, fc, this.pkBs);
@@ -8413,7 +8568,7 @@ class Gen {
             if (idx >= 0) {
                 Node& f = funcs.items[idx];
                 char[] sym = symFor(f.s3, f.s1);
-                this.emitDirectCall(b, fc, funcs, n, f, sym, false, false, -1);
+                this.emitDirectCall(b, fc, funcs, n, f, sym, false, false, -1, -1, -1);
                 return;
             }
             /* Type(args) 构造调用：与 new Type(args) 同一路径 */
@@ -8444,12 +8599,14 @@ class Gen {
                 Node& cn = funcs.items[mc.nodeIdx];
                 Node& m = cn.list.items[mc.midxs[this.lookupMidx]];
                 s32 recvOff = fc.alloc(8);
+                s32 recvTmp = -1;
+                s32 recvFrame = -1;
                 this.genExpr(b, fc, funcs, obj);
                 if (this.err) { return; }
                 b.putLit("    mov [rbp");
                 b.num(recvOff);
                 b.putLit("], rax\n");
-                this.emitDirectCall(b, fc, funcs, n, m, m.sym, true, true, recvOff);
+                this.emitDirectCall(b, fc, funcs, n, m, m.sym, true, true, recvOff, recvTmp, recvFrame);
                 return;
             }
             if (this.isClassReceiver(funcs, fc, obj)) {
@@ -8468,7 +8625,7 @@ class Gen {
                 CClass& mc = this.classes[this.lookupOwner];
                 Node& cn = funcs.items[mc.nodeIdx];
                 Node& m = cn.list.items[mc.midxs[this.lookupMidx]];
-                this.emitDirectCall(b, fc, funcs, n, m, m.sym, false, false, -1);
+                this.emitDirectCall(b, fc, funcs, n, m, m.sym, false, false, -1, -1, -1);
                 return;
             }
             char[] oc = this.exprClass(funcs, fc, obj);
@@ -8492,12 +8649,45 @@ class Gen {
             Node& cn = funcs.items[mc.nodeIdx];
             Node& m = cn.list.items[mc.midxs[this.lookupMidx]];
             s32 recvOff = fc.alloc(8);
+            /* 接收者是按值返回 / new 出的拥有对象：正常路径调用后销毁，异常路径由 __recvf_ 清理帧销毁 */
+            s32 recvTmp = -1;
+            s32 recvFrame = -1;
+            if ((obj.kind == kNCall() || obj.kind == kNNew()) && this.exprIsOwningClass(funcs, fc, obj)) {
+                recvTmp = fc.alloc(8);
+                b.putLit("    mov qword ptr ");
+                this.putOff(b, recvTmp);
+                b.putLit(", 0\n");
+                this.recvTyF = this.exprTy(funcs, fc, obj);
+                recvFrame = this.seq;
+                this.seq = this.seq + 1;
+                this.framePushes = this.framePushes + 1;
+                b.putLit("    sub rsp, 32\n    mov rax, [r14]\n    mov [rsp], rax\n    mov [rsp+8], rbp\n    lea rax, [rip + __recvf_");
+                b.num(recvFrame);
+                b.putLit("]\n    mov [rsp+16], rax\n    mov rax, rsp\n    mov [r14], rax\n");
+                {
+                    Out& lref = this.land;
+                    lref.putLit("__recvf_");
+                    lref.num(recvFrame);
+                    lref.putLit(":\n    mov rbp, [rdi+8]\n");
+                    Var rtmp = new Var();
+                    rtmp.off = recvTmp;
+                    rtmp.ty = this.recvTyF;
+                    rtmp.isOwnedCls = true;
+                    this.emitDestroyVar(lref, rtmp);
+                    lref.putLit("    jmp __throw_clean\n");
+                }
+            }
             this.genExpr(b, fc, funcs, obj);
             if (this.err) { return; }
+            if (recvTmp != -1) {
+                b.putLit("    mov [rbp");
+                b.num(recvTmp);
+                b.putLit("], rax\n");
+            }
             b.putLit("    mov [rbp");
             b.num(recvOff);
             b.putLit("], rax\n");
-            this.emitDirectCall(b, fc, funcs, n, m, m.sym, true, false, recvOff);
+            this.emitDirectCall(b, fc, funcs, n, m, m.sym, true, false, recvOff, recvTmp, recvFrame);
             return;
         }
         this.fail(kCgUnsupported(), "", n.line);
@@ -8856,13 +9046,99 @@ class Gen {
         s32 w = 4;
         if (v.isWide) { w = 8; }
         if (n.op == kOpAssign()) {
-            this.genIntExpr(b, fc, funcs, rhs, w);
+            char[] lty = v.ty;
+            bool selfAssign = false;
+            if (rhs.kind == kNIdent()) { selfAssign = strEq(lhs.s1, rhs.s1); }
+            if (this.sameMemberPlace(lhs, rhs)) { selfAssign = true; }
+            bool lhsOwn = false;
+            if (lty != null && this.tyIsClass(lty) && !this.tyIsCopy(lty)) { lhsOwn = true; }
+            bool rhsMove = false;
+            if (!selfAssign && lhsOwn && this.exprNeedsMoveOut(funcs, fc, rhs)) { rhsMove = true; }
+            if (rhsMove) {
+                this.genMoveOut(b, fc, funcs, rhs);
+            } else {
+                this.genIntExpr(b, fc, funcs, rhs, w);
+            }
             if (this.err) { return; }
+            /* 重新赋值已拥有变量：先销毁旧值（右侧已求值并保住结果） */
+            bool relLocal = false;
+            if (!selfAssign && this.varOwns(v) && v.alive) {
+                relLocal = true;
+                s32 sv = fc.alloc(8);
+                b.putLit("    mov [rbp");
+                b.num(sv);
+                b.putLit("], rax\n    sub rsp, 16\n    movsd [rsp], xmm0\n");
+                this.destroyVar(b, v);
+                b.putLit("    movsd xmm0, [rsp]\n    add rsp, 16\n    mov rax, [rbp");
+                b.num(sv);
+                b.putLit("]\n");
+            }
             b.putLit("    mov ");
             this.putOff(b, v.off);
             if (v.size == 1) { b.putLit(", al\n"); }
             else if (v.isWide) { b.putLit(", rax\n"); }
             else { b.putLit(", eax\n"); }
+            if (relLocal) { v.alive = true; }
+            /* 所有权接管：变量 move / 返回堆数组的调用 / place 移出 / 三元 / 转换 / new */
+            if (rhs.kind == kNIdent() && !selfAssign) {
+                s32 si = fc.findVarIdx(rhs.s1);
+                if (si >= 0) {
+                    Var& src = fc.vars[si];
+                    if (v.isOwnedCls && src.isOwnedCls) {
+                        b.putLit("    mov qword ptr ");
+                        this.putOff(b, src.off);
+                        b.putLit(", 0\n");
+                    } else if (lty != null && typeIsArray(lty) && src.isArrOwned) {
+                        v.isArrOwned = true;
+                        fc.markAllOwned(v.off, true);
+                        b.putLit("    mov qword ptr ");
+                        this.putOff(b, src.off);
+                        b.putLit(", 0\n");
+                    } else if (lty != null && typeIsArray(lty) && src.arrStackOwned) {
+                        v.arrStackOwned = true;
+                        v.count = src.count;
+                        fc.markAllOwned(v.off, true);
+                        b.putLit("    mov qword ptr ");
+                        this.putOff(b, src.off);
+                        b.putLit(", 0\n");
+                    } else if (lty != null && this.tyIsOwnedCls(lty) && src.isOwnedCls) {
+                        v.isOwnedCls = true;
+                        fc.markAllOwned(v.off, true);
+                        b.putLit("    mov qword ptr ");
+                        this.putOff(b, src.off);
+                        b.putLit(", 0\n");
+                    }
+                }
+            } else if (lty != null && typeIsArray(lty) && rhs.kind == kNCall() &&
+                       this.callReturnsHeapArray(funcs, rhs, 0) > 0) {
+                v.isArrOwned = true;
+                fc.markAllOwned(v.off, true);
+            } else if (lty != null && this.tyIsOwnedCls(lty) && rhs.kind != kNIdent() &&
+                       this.exprYieldsOwnership(funcs, fc, rhs)) {
+                v.isOwnedCls = true;
+                fc.markAllOwned(v.off, true);
+            } else if (rhs.kind == kNNew() && lty != null) {
+                if (rhs.s2 != null && strEq(rhs.s2, "array")) {
+                    if (rhs.list != null) {
+                        v.isArrOwned = true;
+                        v.arrStackOwned = false;
+                        fc.markAllOwned(v.off, true);
+                    } else if (rhs.b != null && rhs.b.kind == kNIntLit()) {
+                        if (rhs.b.ival > 0 && this.arrNeedsElemRelease(lty)) {
+                            v.arrStackOwned = true;
+                            v.isArrOwned = false;
+                            fc.markAllOwned(v.off, true);
+                        }
+                    } else {
+                        v.isArrOwned = true;
+                        v.arrStackOwned = false;
+                        fc.markAllOwned(v.off, true);
+                    }
+                } else if (this.tyIsOwnedCls(lty)) {
+                    v.isOwnedCls = true;
+                    fc.markAllOwned(v.off, true);
+                }
+            }
             return;
         }
         s32 bop = assignBaseOp(n.op);

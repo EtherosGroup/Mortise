@@ -1,0 +1,17 @@
+/* 临时拥有对象作为**方法接收者**：`b.make().get()`；接收者是按值返回的拥有对象，
+ * 调用后必须销毁它（每轮泄漏一个对象块）；结果（rax/xmm0）在销毁期间先保住 */
+class A { public s32 v; public A(s32 x) { this.v = x; } public s32 get() { return this.v; } }
+class B { public A a; public B(A x) { this.a = x; } public A make() { return this.a; } }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        B b = new B(new A(i));
+        if (b.make().get() != i) return 9;      /* 链式：接收者是临时对象 */
+        B b2 = new B(new A(i + 1));
+        A a = b2.make();                        /* 赋给变量：接收者也是临时对象 */
+        if (a.get() != i + 1) return 8;
+        i = i + 1;
+    }
+    return 0;
+}
