@@ -1,0 +1,33 @@
+/* foreach 遍历临时拥有类元素数组、循环体抛出：元素由逐轮作用域与集合变量清理帧释放 */
+class A {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+    ~A() { gcount = gcount + 1; }
+}
+global s32 gcount = 0;
+A[] mk(s32 n) {
+    A[] r = new A[n];
+    s32 i = 0;
+    while (i < n) {
+        r[i] = new A(i);
+        i = i + 1;
+    }
+    return r;
+}
+s32 main() {
+    gcount = 0;
+    try {
+        foreach (A x in mk(3)) { throw 7; }
+    } catch (s32 e) {
+    }
+    if (gcount != 3) return 91;
+    s32 round = 0;
+    while (round < 3) {
+        try {
+            foreach (A y in mk(2)) { throw 9; }
+        } catch (s32 e2) {
+        }
+        round = round + 1;
+    }
+    return gcount - 9;
+}

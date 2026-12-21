@@ -28,7 +28,9 @@
  *           无构造器类合成无参构造器、显式/隐式 super() 前后的初始化顺序
  * 数组: new T[常量] 栈内联、new T[非常量] 堆数组 __alloc/__free、基本类型数组字段所有权与掩码、运行时数组局部 move、
  *           类元素数组 new C[n]（元素槽清零、逐元素动态 drop + __free、栈内联只释放元素、元素覆盖先释放旧值）
- *           数组字面量 new T[]{…}（显式元素 / 逗号填充段 / 空字面量 / 拥有类元素 __litf_ 部分构造清理帧）
+ *           数组字面量 new T[]{…}（显式元素 / 逗号填充段 / 空字面量 / 拥有类元素 __litf_ 部分构造清理帧）、
+ *           foreach 临时数组（字面量 / new T[非常量] 堆 / new T[常量] 栈）登记为循环作用域拥有变量、
+ *           拥有类元素按值移出到逐轮拥有型循环变量
  * 输入约束: 单文件或多文件（不同词干）；无 namespace/import；类/接口跨文件不可见；参数按 SysV 寄存器与栈传递；main 返回 s32
  * 表达式宽度: 按 C 版 expr_int_width；s64/u64/f64/指针/数组/类为 8 字节，bool/char 1 字节，s32 4 字节
  * 字符串池: 按原始字面量去重，标签按首次出现递增；池项为 len 头 + .LS 标签 + 字节与结尾 0，逆序发射
@@ -6341,15 +6343,45 @@ class Gen {
     }
 
     /* foreach：遍历 char[] 视图或字符串字面量，长度取数组头 [base-8]；continue 指向自增标签 */
+    /* 临时数组分类：0=非临时（借用视图），1=堆数组（块需 __free），2=定长栈数组（只释放元素），3=三元混合 */
+    public s32 tempArrayKind(Seq& funcs, Node& e, s32 depth) {
+        if (e == null || depth <= 0) { return 0; }
+        if (e.kind == kNNew()) {
+            if (e.s2 == null || !strEq(e.s2, "array")) { return 0; }
+            if (e.list != null) { return 1; }
+            if (e.b != null && e.b.kind == kNIntLit()) { return 2; }
+            return 1;
+        }
+        if (e.kind == kNCall()) {
+            if (this.callReturnsHeapArray(funcs, e, 0) > 0) { return 1; }
+            return 0;
+        }
+        if (e.kind == kNTernary()) {
+            Node& a = e.b;
+            Node& c = e.c;
+            s32 ka = this.tempArrayKind(funcs, a, depth - 1);
+            s32 kb = this.tempArrayKind(funcs, c, depth - 1);
+            if (ka == 0 || kb == 0) { return 0; }
+            if (ka == kb) { return ka; }
+            return 3;
+        }
+        if (e.kind == kNCast()) {
+            Node& ca = e.a;
+            return this.tempArrayKind(funcs, ca, depth - 1);
+        }
+        return 0;
+    }
+
     public void genForeach(Out& b, FnCtx& fc, Seq& funcs, Node& s) {
         Node& col = s.a;
         char[] ety = null;
+        char[] aty = null;
         if (col != null && col.kind == kNStrLit()) {
             ety = "char";
         } else {
-            char[] cty = this.exprTy(funcs, fc, col);
-            if (cty != null && typeIsArray(cty)) {
-                ety = typeElemTy(cty);
+            aty = this.exprTy(funcs, fc, col);
+            if (aty != null && typeIsArray(aty)) {
+                ety = typeElemTy(aty);
             }
         }
         if (ety == null) {
@@ -6357,6 +6389,10 @@ class Gen {
             return;
         }
         s32 esz = typeSize(ety);
+        /* 按值消费的临时数组（字面量 / new T[非常量] 堆、new T[常量] 栈）：登记为循环作用域拥有变量 */
+        s32 tempKind = this.tempArrayKind(funcs, col, 4);
+        bool consume = tempKind != 0 && tempKind != 3;
+        bool moveElems = consume && this.tyIsClass(ety) && !this.tyIsCopy(ety);
         s32 cnt = 0;
         bool hasCnt = false;
         if (col != null && col.kind == kNIdent()) {
@@ -6365,10 +6401,31 @@ class Gen {
                 cnt = fc.vars[vi].count;
                 hasCnt = true;
             }
+        } else if (col != null && col.kind == kNNew() && col.list == null &&
+                   col.b != null && col.b.kind == kNIntLit()) {
+            cnt = (s32)col.b.ival;
+            if (cnt > 0) { hasCnt = true; }
         }
         this.scopePush(b, fc);
-        s32 baseOff = fc.alloc(8);
-        s32 iOff = fc.alloc(8);
+        char[] bty = aty;
+        if (bty == null) { bty = "s64"; }
+        s32 baseOff = fc.addVar("__base", bty);
+        s32 baseVi = fc.findVarIdx("__base");
+        s32 iOff = fc.addVar("__i", "s64");
+        if (consume) {
+            Var& bv = fc.vars[baseVi];
+            b.putLit("    mov qword ptr ");
+            this.putOff(b, baseOff);
+            b.putLit(", 0\n");
+            if (tempKind == 1) {
+                bv.isArrOwned = true;
+                fc.markAllOwned(baseOff, true);
+            } else if (tempKind == 2 && this.arrNeedsElemRelease(bty)) {
+                bv.arrStackOwned = true;
+                bv.count = cnt;
+                fc.markAllOwned(baseOff, true);
+            }
+        }
         this.genExpr(b, fc, funcs, col);
         if (this.err) { return; }
         b.putLit("    mov ");
@@ -6425,19 +6482,58 @@ class Gen {
         b.putLit("\n    imul rcx, rcx, ");
         b.num(esz);
         b.putLit("\n    add rax, rcx\n");
-        if (esz == 1) { b.putLit("    movzx eax, byte ptr [rax]\n"); }
-        else if (esz == 2) { b.putLit("    movzx eax, word ptr [rax]\n"); }
-        else if (esz == 4) { b.putLit("    mov eax, [rax]\n"); }
-        else { b.putLit("    mov rax, [rax]\n"); }
-        s32 eOff = fc.addVar(s.s1, ety);
-        b.putLit("    mov ");
-        this.putOff(b, eOff);
-        if (esz == 1) { b.putLit(", al\n"); }
-        else if (esz == 2) { b.putLit(", ax\n"); }
-        else if (esz == 4) { b.putLit(", eax\n"); }
-        else { b.putLit(", rax\n"); }
-        Node& body = s.b;
-        this.genStmt(b, fc, funcs, body);
+        if (moveElems) {
+            /* 拥有类元素按值遍历：元素槽置 0（移出）→ 本轮独立作用域的拥有型循环变量 */
+            b.putLit("    mov rcx, rax\n    mov rax, [rcx]\n    test rax, rax\n    jz .L");
+            b.num(linc);
+            b.putLit("\n    mov qword ptr [rcx], 0\n");
+            s32 ev = fc.alloc(8);
+            b.putLit("    mov [rbp");
+            b.num(ev);
+            b.putLit("], rax\n");
+            this.scopePush(b, fc);
+            s32 loff = fc.addVar(s.s1, ety);
+            s32 lvi = fc.findVarIdx(s.s1);
+            Var& lv = fc.vars[lvi];
+            lv.isOwnedCls = true;
+            fc.markAllOwned(loff, true);
+            b.putLit("    mov rax, [rbp");
+            b.num(ev);
+            b.putLit("]\n    mov ");
+            this.putOff(b, loff);
+            b.putLit(", rax\n");
+            Node& bodyM = s.b;
+            this.genStmt(b, fc, funcs, bodyM);
+            this.scopePop(b, fc);
+        } else {
+            if (typeIsFloat(ety)) {
+                if (esz == 4) { b.putLit("    movss xmm0, [rax]\n"); } else { b.putLit("    movsd xmm0, [rax]\n"); }
+            } else if (esz == 1) { b.putLit("    movzx eax, byte ptr [rax]\n"); }
+            else if (esz == 2) { b.putLit("    movzx eax, word ptr [rax]\n"); }
+            else if (esz == 4) { b.putLit("    mov eax, [rax]\n"); }
+            else { b.putLit("    mov rax, [rax]\n"); }
+            /* 类元素（含 copy class）跳过未赋值槽；标量元素的 0 是有意义的值 */
+            if (this.tyIsClass(ety)) {
+                b.putLit("    test rax, rax\n    jz .L");
+                b.num(linc);
+                b.putLit("\n");
+            }
+            s32 eOff = fc.addVar(s.s1, ety);
+            if (typeIsFloat(ety)) {
+                if (esz == 4) { b.putLit("    movss "); } else { b.putLit("    movsd "); }
+                this.putOff(b, eOff);
+                b.putLit(", xmm0\n");
+            } else {
+                b.putLit("    mov ");
+                this.putOff(b, eOff);
+                if (esz == 1) { b.putLit(", al\n"); }
+                else if (esz == 2) { b.putLit(", ax\n"); }
+                else if (esz == 4) { b.putLit(", eax\n"); }
+                else { b.putLit(", rax\n"); }
+            }
+            Node& body = s.b;
+            this.genStmt(b, fc, funcs, body);
+        }
         this.loopFinish(fc);
         fc.popLoop();
         if (this.err) { return; }

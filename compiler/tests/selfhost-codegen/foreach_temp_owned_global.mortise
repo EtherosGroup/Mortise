@@ -1,0 +1,24 @@
+/* foreach 遍历调用返回的拥有类元素堆数组：循环作用域变量释放剩余元素与数组块 */
+class A {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+    ~A() { gcount = gcount + 1; }
+}
+global s32 gcount = 0;
+A[] mk(s32 n) {
+    A[] r = new A[n];
+    s32 i = 0;
+    while (i < n) {
+        r[i] = new A(i);
+        i = i + 1;
+    }
+    return r;
+}
+s32 main() {
+    gcount = 0;
+    s32 sum = 0;
+    foreach (A x in mk(3)) { sum = sum + x.v; }
+    if (sum != 3) return 91;
+    if (gcount != 3) return 1;
+    return 0;
+}
